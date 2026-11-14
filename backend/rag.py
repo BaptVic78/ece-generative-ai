@@ -4,8 +4,8 @@ import requests
 from pathlib import Path
 from sentence_transformers import CrossEncoder
 
-from index import embed
-from db import db_connection, retrieve
+from scripts.index import embed
+from backend.db import db_connection, retrieve
 
 env_path = Path(__file__).resolve().parent.parent / ".env"
 load_dotenv(dotenv_path=env_path)

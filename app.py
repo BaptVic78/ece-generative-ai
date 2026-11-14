@@ -8,10 +8,10 @@ import streamlit as st
 
 # Réutiliser les modules existants du projet.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
-from scripts.db import db_connection
-from scripts.business_db import business_db_connection
+from backend.db import db_connection
+from backend.business_db import business_db_connection
 from scripts.index import index_markdown
-from scripts.rag import answer_question
+from backend.rag import answer_question
 
 
 def display_message(message):
