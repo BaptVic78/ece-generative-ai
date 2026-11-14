@@ -8,9 +8,10 @@ import streamlit as st
 
 # Réutiliser les modules existants du projet.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
-from db import db_connection
-from index import index_markdown
-from rag import answer_question
+from scripts.db import db_connection
+from scripts.business_db import business_db_connection
+from scripts.index import index_markdown
+from scripts.rag import answer_question
 
 
 def display_message(message):
@@ -21,7 +22,70 @@ def display_message(message):
             st.markdown(message["content"])
 
 
+def display_database_settings():
+    saved = st.session_state.get("business_db_config", {})
+
+    with st.popover("Connexion à la base métier"):
+        st.caption("Les paramètres sont conservés pour cette session.")
+        with st.form("business_database"):
+            host = st.text_input(
+                "Hôte", value=saved.get("host", "127.0.0.1"),
+                key="business_host",
+            )
+            port = st.number_input(
+                "Port", min_value=1, max_value=65535,
+                value=saved.get("port", 5433), step=1,
+                key="business_port",
+            )
+            database = st.text_input(
+                "Nom de la base", value=saved.get("dbname", ""),
+                key="business_database_name",
+            )
+            user = st.text_input(
+                "Utilisateur", value=saved.get("user", ""),
+                key="business_user",
+            )
+            password = st.text_input(
+                "Mot de passe", type="password",
+                value=saved.get("password", ""), key="business_password",
+            )
+            submitted = st.form_submit_button("Enregistrer et tester")
+
+        if submitted:
+            settings = {
+                "host": host.strip(),
+                "port": int(port),
+                "dbname": database.strip(),
+                "user": user.strip(),
+                "password": password,
+            }
+            if not all(settings[key] for key in ("host", "dbname", "user")):
+                st.warning("Renseigne l’hôte, le nom de la base et l’utilisateur.")
+            else:
+                try:
+                    with st.spinner("Test de connexion…"):
+                        with business_db_connection(settings) as connection:
+                            with connection.cursor() as cursor:
+                                cursor.execute("SELECT current_database(), current_user")
+                                identity = cursor.fetchone()
+                    # Aucun identifiant de connexion n'est ajouté à l'historique LLM.
+                    st.session_state["business_db_config"] = settings
+                    st.session_state["business_db_identity"] = identity
+                    st.success("Connexion vérifiée et paramètres enregistrés.")
+                except psycopg.Error:
+                    # Ne pas afficher une erreur brute susceptible de révéler des paramètres.
+                    st.error(
+                        "Connexion impossible. Vérifie les paramètres, "
+                        "les droits du compte et l’accessibilité du serveur."
+                    )
+
+    identity = st.session_state.get("business_db_identity")
+    if identity:
+        st.caption(f"Connexion métier vérifiée : {identity[0]} · {identity[1]}")
+
+
 st.title("Data quality assistant")
+display_database_settings()
 
 if "messages" not in st.session_state:
     st.session_state.messages = []

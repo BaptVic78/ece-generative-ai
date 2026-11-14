@@ -90,9 +90,6 @@ and adds a nullable `document_id` foreign key to `chunks`. Existing chunks
 are preserved. Documents indexed before this migration have no recorded
 fingerprint and will be registered on their next import.
 
-> [!WARNING]
-> Without GPU, the script takes a lot of time to run.
-
 ### Upload Markdown documents in Streamlit
 
 ```bash
@@ -103,6 +100,19 @@ Attach one or more UTF-8 Markdown files directly in the chat input and send
 them, with or without a question. Files are indexed automatically before
 the question is answered. A previously indexed document is reused.
 The chat searches the vector database and displays the passages used.
+
+### Connect the business database
+
+In Streamlit, open **Connexion à la base métier**, enter the PostgreSQL
+host, port, database name, username and password, then click
+**Enregistrer et tester**.
+
+Validated parameters are stored in the current Streamlit session. They are
+not sent to the LLM or written to disk. A new browser session requires a new
+connection setup. The investigation connection uses read-only transactions.
+This business connection is separate from the vector database configured
+in `.env`. Future investigation tools can use
+`business_db_connection(st.session_state["business_db_config"])`.
 
 ### Chat with the assistant
 
