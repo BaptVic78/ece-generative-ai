@@ -1,3 +1,6 @@
 .env*
 scripts/__pycache__
 data_quality_demo/
+backend/__pycache__
+backend/tools/__pycache__
+agents/__pycache__

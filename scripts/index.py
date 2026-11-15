@@ -8,7 +8,7 @@ import numpy as np
 from pathlib import Path
 from transformers import AutoTokenizer
 
-from db import db_connection, ensure_document_schema, save_chunks
+from backend.db import db_connection, ensure_document_schema, save_chunks
 
 env_path = Path(__file__).resolve().parent.parent / ".env"
 load_dotenv(dotenv_path=env_path)

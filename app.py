@@ -5,14 +5,15 @@ from time import perf_counter
 import psycopg
 import requests
 import streamlit as st
+from ollama import ResponseError
 
 # Réutiliser les modules existants du projet.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
 from backend.db import db_connection
 from backend.business_db import business_db_connection
 from scripts.index import index_markdown
-from backend.rag import answer_question
-
+from backend.rag import retrieve_passages
+from agents.agent import run_agent
 
 def display_message(message):
     with st.chat_message(message["role"]):
@@ -141,19 +142,20 @@ if submission is not None:
 
                 if prompt:
                     start = perf_counter()
-                    with st.spinner("Recherche et génération de la réponse…"):
-                        with db_connection() as connection:
-                            reply, passages, tokens = answer_question(
-                                connection,
-                                question=prompt,
-                                history=history,
-                            )
+                    with st.spinner("Recherche documentaire et investigation…"):
+                        with db_connection() as vector_connection:
+                            passages = retrieve_passages(vector_connection, prompt)
+
+                        reply = run_agent(
+                            connection=None,
+                            question=prompt,
+                            passages=passages,
+                            history=history,
+                            business_settings=st.session_state.get("business_db_config"),
+                        )
+
                     st.markdown(reply)
-                    st.caption(
-                        f"Durée : {perf_counter() - start:.1f} s · "
-                        f"{tokens['tokens_entree']} tokens en entrée · "
-                        f"{tokens['tokens_sortie']} tokens générés"
-                    )
+                    st.caption(f"Durée : {perf_counter() - start:.1f} s")
                     with st.expander("Passages consultés"):
                         for number, passage in enumerate(passages, start=1):
                             st.write(f"[{number}] {passage['url']}")
@@ -167,7 +169,7 @@ if submission is not None:
                         for result in upload_results
                     )
                     st.markdown(reply)
-            except (ValueError, OSError, psycopg.Error, requests.RequestException):
+            except (ValueError, OSError, psycopg.Error, requests.RequestException, ResponseError, ConnectionError):
                 reply = (
                     "L’opération a échoué. Vérifie le fichier Markdown UTF-8, "
                     "la connexion PostgreSQL et la disponibilité d’Ollama."

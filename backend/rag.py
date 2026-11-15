@@ -83,10 +83,15 @@ def rerank(question, passages, k=5):
 
     return [passages[i] for i in ranked_indices[:k]]
 
-def answer_question(connection, question, history=None):
+def retrieve_passages(connection, question):
+    """Rechercher les passages sans demander de réponse au LLM."""
     question_embedding = embed([question])[0]
     candidats = retrieve(connection, question_embedding, k=10)
-    passages = rerank(question, candidats, k=5)
+    return rerank(question, candidats, k=5)
+
+
+def answer_question(connection, question, history=None):
+    passages = retrieve_passages(connection, question)
     context = "\n\n".join(
         f"[{i}] Source: {passage['url']}\n{passage['text']}"
         for i, passage in enumerate(passages, start=1)
