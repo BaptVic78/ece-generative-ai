@@ -3,8 +3,8 @@ from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 
-from rag import answer_question
-from db import db_connection
+from backend.rag import answer_question
+from backend.db import db_connection
 
 def calculate_recall(test, passages):
     if test["source"] is None:
@@ -109,11 +109,11 @@ def evaluate_tests(connection, tests, sortie):
 
 def main():
     dossier = Path(__file__).resolve().parent
-    test_path = dossier.parent / "tests" / "doc_metier" / "test.jsonl"
+    test_path = dossier.parent / "tests" / "rag" / "test.jsonl"
     tests = load_tests(test_path)
 
     date_run = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    dossier_resultats = dossier.parent / "tests" / "doc_metier"
+    dossier_resultats = dossier.parent / "tests" / "rag"
     dossier_resultats.mkdir(parents=True, exist_ok=True)
     sortie = dossier_resultats / f"resultats-{date_run}.jsonl"
 
