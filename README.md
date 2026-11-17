@@ -1,10 +1,17 @@
-# Data Quality Investigator: An AI Assistant for investigate data quality
+# Data Quality Investigator: An AI Assistant for Investigating Data Quality
 
 ## Description
 
-The current version is a Streamlit local data quality agent that inspect de data quality of a PostgreSQL fictive databse, using a RAG on the dictionnary of data and business rules.
-Tools : inspect schema, profile tables, run quality checks, compare snapshots, and save validation rules.
-Evaluation records retrieved passages, Recall@k, generated answers, token usage, and latency.
+Data Quality Investigator is a local Streamlit application that helps users
+investigate data quality in a PostgreSQL database. It uses Qwen through Ollama
+and retrieves business rules and data definitions from uploaded Markdown documents.
+
+Currently implemented: database schema inspection, table profiling and document retrieval.
+Planned tools: quality checks, snapshot comparison, and
+saving validation rules.
+
+RAG evaluation records retrieved passages, Recall@k, generated answers,
+token usage, and latency.
 
 ## Install the prerequisites
 
@@ -65,6 +72,31 @@ psql -h 127.0.0.1 -p 5433 -U postgres -d data_quality_demo -1 -f data_quality_de
 ```
 
 It's a fictive database to test the agent. The sample data contains intentional anomalies for testing the agent.
+
+### 6. Configure the environment
+
+Copy the example configuration:
+
+```bash
+cp .env.example .env
+```
+
+Update `.env` with your vector database connection details and Ollama settings.
+The vector database is `genai_project`; the business database connection is
+configured separately in Streamlit.
+
+## Project structure
+
+app.py                     Streamlit interface
+agents/agent.py            Agent loop and tool execution
+backend/tools/             Investigation tools
+backend/rag.py             Document retrieval, reranking, and answer generation
+backend/db.py              Vector database operations
+backend/business_db.py     Business database connection
+scripts/index.py           Markdown document ingestion
+scripts/eval.py            RAG evaluation
+postgresql/                Vector database schema
+data_quality_demo/         Demo schema, sample data, and business documentation
 
 ## Run the streamlit app
 
