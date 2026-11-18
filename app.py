@@ -6,6 +6,7 @@ import psycopg
 import requests
 import streamlit as st
 from ollama import ResponseError
+from openai import OpenAIError
 
 # Réutiliser les modules existants du projet.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
@@ -14,6 +15,7 @@ from backend.business_db import business_db_connection
 from scripts.index import index_markdown
 from backend.rag import retrieve_passages
 from agents.agent import run_agent
+
 
 def display_message(message):
     with st.chat_message(message["role"]):
@@ -86,6 +88,12 @@ def display_database_settings():
 
 
 st.title("Data quality assistant")
+
+provider = st.sidebar.selectbox(
+    "Fournisseur du modèle",
+    ["Ollama", "OpenAI"],
+)
+
 display_database_settings()
 
 if "messages" not in st.session_state:
@@ -152,6 +160,7 @@ if submission is not None:
                             passages=passages,
                             history=history,
                             business_settings=st.session_state.get("business_db_config"),
+                            provider=provider
                         )
 
                     st.markdown(reply)
@@ -169,6 +178,12 @@ if submission is not None:
                         for result in upload_results
                     )
                     st.markdown(reply)
+            except OpenAIError:
+                reply = (
+                    "L’appel OpenAI a échoué. Vérifie OPENAI_API_KEY, "
+                    "OPENAI_MODEL, l’accès au modèle, le quota et la connexion réseau."
+                )
+                st.error(reply)
             except (ValueError, OSError, psycopg.Error, requests.RequestException, ResponseError, ConnectionError):
                 reply = (
                     "L’opération a échoué. Vérifie le fichier Markdown UTF-8, "

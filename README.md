@@ -3,8 +3,8 @@
 ## Description
 
 Data Quality Investigator is a local Streamlit application that helps users
-investigate data quality in a PostgreSQL database. It uses Qwen through Ollama
-and retrieves business rules and data definitions from uploaded Markdown documents.
+investigate data quality in a PostgreSQL database. It supports Qwen through Ollama and OpenAI through the Responses API, including
+`gpt-6-luna`, and retrieves business rules and data definitions from uploaded Markdown documents.
 
 Currently implemented: database schema inspection, table profiling and document retrieval.
 Planned tools: quality checks, snapshot comparison, and
@@ -104,6 +104,30 @@ data_quality_demo/         Demo schema, sample data, and business documentation
 uv run streamlit run app.py
 ```
 
+### Choose Ollama or OpenAI
+
+Select **Ollama** or **OpenAI** in the Streamlit sidebar. Both providers can
+inspect the business schema and profile tables through the agent tool loop.
+To use `gpt-6-luna`, add these values to your local `.env`:
+
+```dotenv
+OPENAI_API_KEY=<your_api_key>
+OPENAI_MODEL=gpt-6-luna
+```
+
+The OpenAI SDK is included in `uv sync --locked`. Model access and API quota
+must be available for your key. OpenAI receives the conversation history,
+retrieved document passages and tool results. The chat history is shared when
+switching providers. Business connection credentials stay in Python.
+
+Ollama must still run for `qwen3-embedding:0.6b` when OpenAI generates answers.
+The standalone RAG evaluation continues to use `LLM_MODEL` through Ollama.
+
+Each agent reply includes **Outils exécutés**, listing unique tool names for
+that question, or **Aucun pour cette question.** An entry records an execution
+attempt after connection setup, which may subsequently fail. It does not include
+tool arguments, individual tables or execution durations.
+
 ### Upload the business documentation
 
 After setting up the PostgreSQL test database, configure its connection in Streamlit and attach [Business Documentation](data_quality_demo/01_doc_metier.md) in the chat.
@@ -132,7 +156,7 @@ This script runs the questions from `tests/rag/test.jsonl` against the
 indexed documents. It saves a timestamped results file in `tests/rag/`:
 
 ```text
-resultats-rag-YYYYMMDD-HHMMSS-ffffff.jsonl
+resultats-YYYYMMDD-HHMMSS-ffffff.jsonl
 ```
 
 For now, there is 25 questions about the business documentation, with 5 required abstentions. 
