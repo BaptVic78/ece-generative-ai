@@ -15,6 +15,7 @@ from backend.business_db import business_db_connection
 from scripts.index import index_markdown
 from backend.rag import retrieve_passages
 from agents.agent import run_agent
+from agents.adapters import PROVIDERS, ProviderError
 
 
 def display_message(message):
@@ -91,7 +92,8 @@ st.title("Data quality assistant")
 
 provider = st.sidebar.selectbox(
     "Fournisseur du modèle",
-    ["Ollama", "OpenAI"],
+    list(PROVIDERS),
+    format_func=PROVIDERS.get,
 )
 
 display_database_settings()
@@ -178,6 +180,9 @@ if submission is not None:
                         for result in upload_results
                     )
                     st.markdown(reply)
+            except ProviderError as error:
+                reply = str(error)
+                st.error(reply)
             except OpenAIError:
                 reply = (
                     "L’appel OpenAI a échoué. Vérifie OPENAI_API_KEY, "

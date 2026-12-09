@@ -1,166 +1,102 @@
 # Reprise du projet — Data Quality Investigator
 
-État du code relu le 18 novembre 2026. Auteurs du projet : Axel Alacache et Victor Rouleau.
+État relu le 9 décembre 2026. Auteurs : Axel Alacache et Victor Rouleau.
 
-Ce document sert de point d’entrée pour reprendre le développement. Les fonctionnalités indiquées comme présentes ont été constatées dans le code ; cette revue n’est pas une nouvelle validation complète sur PostgreSQL et Ollama.
+## 1. Reprendre sur sa machine
 
-
-## Mise à jour pour Axel — 18 novembre 2026
-
-- `app.py` propose Ollama / OpenAI et transmet `provider` à `run_agent()`. Les erreurs du SDK OpenAI sont affichées dans le chat.
-- OpenAI utilise `client.responses.create()`, des schémas JSON stricts pour les deux outils, puis des résultats `function_call_output` reliés par `call_id`. Tous les éléments de `response.output` sont conservés entre les tours.
-- Pour démarrer, lancer `uv sync --locked`, compléter `OPENAI_API_KEY` et `OPENAI_MODEL=gpt-6-luna` dans `.env`, puis choisir OpenAI dans Streamlit. La clé doit avoir accès au modèle et disposer de quota.
-- Ollama reste nécessaire aux embeddings. `scripts/eval.py` et la génération RAG seule utilisent toujours Ollama.
-- L’historique est commun aux deux fournisseurs. En sélectionnant OpenAI, les messages, passages documentaires et résultats des outils sont transmis à son API.
-- `finalize_reply()` ajoute les outils à toutes les sorties normales de l’agent. La liste est réinitialisée à chaque question et dédupliquée. Elle enregistre les exécutions lancées après ouverture de la connexion, y compris une éventuelle erreur SQL ultérieure. Elle ne prouve pas que tous les contrôles ont réussi.
-- Pour ajouter un outil, mettre à jour sa déclaration et son exécution dans les deux branches de `agents/agent.py`. Coordonner ce fichier avec Victor.
-- Les contrôles de chaînes vides ou d’espaces restent à développer. Le profilage actuel mesure les NULL et les répétitions.
-
-## 1. Objectif actuel
-
-Construire un assistant local dans Streamlit pour investiguer la qualité des données d’une base PostgreSQL. Il combine :
-
-- des outils SQL qui mesurent les données réelles ;
-- un RAG sur la documentation métier qui explique comment interpréter ces mesures ;
-- Qwen via Ollama ou un modèle OpenAI qui choisit les outils, exploite leurs résultats et formule une réponse.
-
-Exemple : l’outil mesure un email NULL ; la documentation indique si un email est obligatoire ; l’agent rapproche ces informations pour signaler une anomalie justifiée.
-
-Le projet a changé de sujet : l’optimisation de pipelines RAG et le corpus Python appartiennent à l’ancien périmètre. Il ne faut pas les réintroduire. Le RAG est maintenant un composant de l’assistant de qualité des données.
-
-## 2. Ce qui est déjà développé
-
-| Composant | État actuel |
-| --- | --- |
-| Interface Streamlit | Chat, historique en session, dépôt de plusieurs fichiers Markdown dans le chat, affichage des passages consultés et de la durée. |
-| Connexion métier | Formulaire avec hôte, port, base, utilisateur et mot de passe ; test avant sauvegarde en session. |
-| Ingestion documentaire | Lecture du Markdown, découpage par sections puis par tokens avec chevauchement, embeddings par lots, persistance PostgreSQL. |
-| Détection des documents déjà indexés | SHA-256 du contenu et signature des paramètres d’indexation. Même contenu et même signature : réutilisation sans recalcul des embeddings. |
-| Traçabilité | Tables `documents` et `chunks`, clé étrangère `document_id`, référence du fichier et de la section dans les sources. |
-| Recherche | Similarité cosinus avec pgvector, 10 candidats, puis reranking pour conserver 5 passages. |
-| Agent | Choix Ollama / OpenAI dans Streamlit, SDK Ollama et API OpenAI Responses, boucle d’appels d’outils, validation des arguments, retour JSON des outils et limite de tours. |
-| Inspection du schéma | Tables, colonnes, types et caractère nullable. Pas encore de description des clés primaires et étrangères. |
-| Profilage | Nombre de lignes, nombre et pourcentage de NULL, occurrences répétées non nulles pour chaque colonne. |
-| Évaluation RAG | Questions annotées, passages récupérés, rang de la preuve, indicateurs à 1/3/5, tokens et durée enregistrés en JSONL. |
-| Démonstration | Schéma `commerce_demo`, données fictives avec anomalies intentionnelles et documentation métier Markdown. |
-
-Vérifications du 18 novembre : syntaxe Python, cohérence du verrouillage uv et six scénarios simulés de la boucle agent validés. Aucun nouvel appel réel à OpenAI, Ollama ou PostgreSQL pendant cette revue.
-
-### Modèles et paramètres actuels
-
-- Génération : `qwen3.5:4b` via Ollama ou `gpt-6-luna` via OpenAI (`OPENAI_MODEL`).
-- Embeddings : `qwen3-embedding:0.6b`, vecteurs de 1024 valeurs.
-- Tokenizer : `Qwen/Qwen3-Embedding-0.6B`.
-- Reranking CPU : `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`.
-- Découpage : cible de 350 tokens et chevauchement de 80 ; les titres de section sont pris en compte dans le budget.
-- Agent : `max_steps=5` pour les deux fournisseurs. Ollama utilise une température de 0, un contexte de 8192 et une limite de 512 tokens par appel. Ces options ne sont pas transmises à OpenAI.
-
-`max_steps` limite les appels au modèle sélectionné, pas le nombre total d’outils : un tour peut demander plusieurs outils.
-
-## 3. Comprendre les fichiers
-
-```text
-app.py                          Interface et orchestration du chat
-agents/agent.py                 Boucle de l’agent et wrappers des outils
-backend/business_db.py          Connexion à la base métier
-backend/db.py                   Stockage documentaire et recherche vectorielle
-backend/rag.py                  Recherche, reranking et réponse RAG seule
-backend/tools/inspect_schema.py Fonction SQL d’inspection
-backend/tools/profile_table.py  Fonction SQL de profilage
-scripts/index.py                Ingestion du Markdown et embeddings
-scripts/eval.py                 Évaluation du RAG seul
-postgresql/dbvector_schema.sql  Extension vector, documents, chunks et migration
- data_quality_demo/01_schema.sql Schéma métier de démonstration
- data_quality_demo/01_seed.sql   Jeu de données avec anomalies
- data_quality_demo/01_doc_metier.md Documentation à indexer
-tests/rag/test.jsonl             Questions documentaires et abstentions
-.env.example                    Variables à renseigner localement
-```
-
-Les chemins de cette page sont relatifs à la racine du dépôt.
-
-### Deux bases à ne pas confondre
-
-- `genai_project` : stockage des documents, chunks et embeddings ; connexion dans `.env`.
-- `data_quality_demo` : base métier analysée ; connexion saisie dans Streamlit. `commerce_demo` est un schéma dans cette base, pas son nom de base.
-
-Les identifiants métier ne sont pas ajoutés aux messages du LLM ni écrits sur disque par ce parcours. Les paramètres restent en session Streamlit. Les connexions créées par `business_db_connection()` utilisent des transactions en lecture seule. Si une connexion est passée directement à `run_agent()`, son appelant doit aussi garantir les droits appropriés.
-
-### Parcours actuel d’une question
-
-```text
-Question dans Streamlit
-  → recherche vectorielle + reranking (systématiques actuellement)
-  → run_agent(question, passages, historique, paramètres métier)
-  → réponse directe OU demande d’un outil par le modèle sélectionné
-  → exécution Python/SQL et ajout du résultat JSON aux messages
-  → nouvel appel au modèle jusqu’à la réponse ou la limite de tours
-```
-
-La recherche documentaire n’est pas encore un outil choisi par l’agent. Le chat dépend donc encore d’Ollama pour les embeddings et de la base vectorielle, même pour une question purement SQL. L’absence de document ne rend pas le profilage conceptuellement impossible, mais le parcours actuel doit encore être testé et adapté pour fonctionner sans cette dépendance.
-
-### Fonctions SQL et wrappers : distinction importante
-
-`inspect_schema(connection)` et `profile_table(connection, schema_name, table_name)` exécutent le travail SQL.
-
-Les wrappers exposés à Qwen sont `inspect_database()` et `profile_database_table(schema_name, table_name)`. Ils ajoutent la connexion côté Python. Qwen fournit seulement les noms du schéma et de la table, jamais les identifiants de connexion.
-
-## 4. Démarrer sur une nouvelle machine
-
-Suivre les commandes détaillées du README pour installer uv, Ollama, PostgreSQL et pgvector, créer les deux bases et charger les deux scripts de démonstration.
-
-Ensuite, depuis la racine du dépôt :
+Depuis le checkout du dépôt, après avoir sauvegardé son propre travail :
 
 ```bash
+git status
+git pull origin main
 uv sync --locked
-cp .env.example .env
+```
+
+En cas de divergence ou de modifications locales, coordonner l'intégration sans écraser le travail de l'autre. Copier `.env.example` vers `.env` uniquement si ce fichier n'existe pas déjà (`cp .env.example .env` en Git Bash ou `Copy-Item .env.example .env` en PowerShell). Renseigner ses propres accès et ne jamais publier `.env`.
+
+Suivre le [README](README.md) pour installer PostgreSQL/pgvector et créer les deux bases :
+
+| Usage | Base | Configuration |
+| --- | --- | --- |
+| Documents, chunks et embeddings | `genai_project` | `DB_*` dans `.env` |
+| Données métier fictives | `data_quality_demo` | Formulaire de connexion dans Streamlit |
+
+`commerce_demo` est le **schéma** métier, pas le nom de base. Le port 5433 est un exemple de développement à adapter à la machine. Charger `data_quality_demo/01_schema.sql` puis `01_seed.sql` dans une base de démonstration préparée ; le seed attend des tables vides et ne doit pas servir de commande de mise à jour.
+
+```bash
 ollama pull qwen3.5:4b
 ollama pull qwen3-embedding:0.6b
-```
-
-Adapter `.env` pour `genai_project` et les modèles. Ne jamais committer ce fichier. Le port utilisé pour le développement est 5433 ; l’adapter à son installation.
-
-Indexer la documentation de référence puis lancer l’interface :
-
-```bash
-uv run scripts/index.py
+uv run python -m scripts.index
 uv run streamlit run app.py
 ```
 
-L’indexation CLI garde une référence stable `data_quality_demo/01_doc_metier.md#SECTION`, utilisée par les annotations des tests. Un document déposé dans le chat peut avoir une référence comportant son hash ; pour reproduire les tests, privilégier l’ingestion CLI de la documentation fournie.
+La CLI indexe le fichier suivi `data_quality_demo/01_doc_metier.md`, avec des sources stables `data_quality_demo/01_doc_metier.md#SECTION`. Son ancien chemin vers `01_rag.md`, absent du dépôt, a été corrigé. Attendre le nombre de chunks enregistrés ou déjà indexés ; ne pas supposer un nombre fixe. Les uploads du chat utilisent une source contenant le hash et peuvent donc ne pas correspondre aux annotations exactes de l'évaluation.
 
-Dans Streamlit, configurer la connexion à `data_quality_demo`. Essayer :
+Ollama doit rester disponible pour les embeddings même avec un modèle cloud. Le reranker `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` utilise sentence-transformers sur CPU, pas Ollama. Tokenizer et reranker peuvent télécharger leurs poids au premier lancement. Embeddings : `qwen3-embedding:0.6b` (1024 dimensions), tokenizer `Qwen/Qwen3-Embedding-0.6B`, chunks de 350 tokens avec chevauchement de 80. Recherche : 10 candidats puis 5 passages rerankés.
 
-1. « Quelles tables contient ma base et quelles sont les colonnes de customers ? »
-2. « Analyse les valeurs nulles et répétées de commerce_demo.customers. »
-3. Une question sur une règle métier présente dans le Markdown, en vérifiant la référence citée.
+## 2. Modèles et chaîne commune
 
-Le fichier de seed attend des tables vides ; ne pas le relancer comme une simple commande d’actualisation.
+| Nom dans le menu | Transport | Réglage du modèle |
+| --- | --- | --- |
+| Qwen 3.5 4B | Ollama | `LLM_MODEL=qwen3.5:4b` |
+| GPT-6 Luna | OpenAI Responses | `OPENAI_MODEL=gpt-6-luna` |
+| Claude Sonnet 5.5 | API SQL Snowflake, `AI_COMPLETE` | `SNOWFLAKE_CLAUDE_MODEL=claude-sonnet-5-5` |
+| Kimi K3.1 Pro | Cortex REST chat completions | `SNOWFLAKE_KIMI_MODEL=kimi-k3.1-pro` |
+| Gemini 4 Hydrogen | API SQL Snowflake, `AI_COMPLETE` | `SNOWFLAKE_GEMINI_MODEL=gemini-4-hydrogen` |
 
-## 5. Limites et pièges déjà identifiés
+OpenAI utilise uniquement `OPENAI_API_KEY`. Snowflake utilise `SNOWFLAKE_ACCOUNT` et `SNOWFLAKE_PAT` propres à l'utilisateur. Aucun fallback entre fournisseurs. Claude/Gemini exécutent la requête fixe `SELECT AI_COMPLETE(?, ?) AS RESPONSE` sur `/api/v2/statements`, avec arguments liés et polling des requêtes en attente. Un warehouse autorisé est nécessaire : utiliser le défaut du compte ou renseigner `SNOWFLAKE_SQL_WAREHOUSE`. Les variables SQL DATABASE/SCHEMA/ROLE sont optionnelles et doivent désigner ses propres ressources autorisées. Kimi utilise `/api/v2/cortex/v1/chat/completions`.
 
-### Profilage et interprétation
+Le endpoint Messages Claude a renvoyé 403 sur le compte de Victor, d'où le passage à SQL ; cela ne prouve rien pour les autres comptes. Un test réel Claude SQL isolé a ensuite réussi, résultat rapporté séparément. L'accès réel Kimi REST et la génération Gemini restent non validés. Aucun nouvel appel réel n'a été effectué pendant cette revue.
 
-- `duplicate_count = COUNT(colonne) - COUNT(DISTINCT colonne)` compte les occurrences supplémentaires non nulles. Pour `A, A, A, B`, le résultat vaut 2.
-- Des pays répétés sont normaux : les répétitions ne deviennent des anomalies que si une règle impose l’unicité.
-- Le profilage ne contrôle pas les chaînes vides, les espaces, le format des emails, les pays autorisés, les relations ou les montants entre tables.
-- Un email peut paraître distinct avant normalisation, mais être un doublon métier après suppression des espaces et passage en minuscules.
-- La table vide donne un pourcentage de NULL indéfini (`None`).
-- Une requête est exécutée par colonne : acceptable pour la démonstration, potentiellement coûteux sur de grandes tables.
-- `COUNT(DISTINCT ...)` suppose un type permettant cette comparaison ; ne pas présenter l’outil comme universel pour tous les types PostgreSQL sans adaptation.
+Pour chaque question :
 
-Un premier essai a donné des mesures cohérentes, mais Qwen avait interprété les pays répétés comme des anomalies. Une consigne a été ajoutée au prompt. Il reste à vérifier ce comportement par des cas de test, pas seulement par une consigne.
+1. `app.py` récupère systématiquement les passages documentaires.
+2. Le modèle sélectionné propose un plan `answer`, `inspect`, `profile` ou `audit`.
+3. Python valide strictement le plan et résout les noms contre les métadonnées réelles.
+4. Python collecte les preuves avec les opérations SQL prédéfinies.
+5. Le même modèle synthétise documents et preuves SQL ; Python ajoute les mesures et la trace.
 
-### Documents et sessions
+La chaîne ne dépend pas du tool calling natif. Aucun SQL arbitraire émis par un modèle n'est exécuté. Un audit peut inspecter tout `commerce_demo` et profiler seulement `orders`, tout en consultant les passages déjà récupérés. Les enveloppes SQL/JSON sont décodées par l'adaptateur ; un bloc Markdown JSON unique ou une enveloppe `plan` non ambiguë est accepté, sans relâcher la validation des champs. Un plan invalide reçoit au plus une tentative de correction, puis aucune opération PostgreSQL n'est exécutée s'il reste invalide.
 
-- Même nom de fichier ne signifie pas même contenu : la détection utilise les octets et les paramètres d’indexation.
-- Une version modifiée peut cohabiter avec l’ancienne. La politique de remplacement des versions reste à définir.
-- Les documents sont persistants et la recherche actuelle n’est pas filtrée par session ou base métier. Il n’y a pas encore d’isolation documentaire entre utilisateurs.
-- L’historique transmis au modèle n’est pas encore limité explicitement ; surveiller la fenêtre de contexte.
+Normalement deux appels de génération, trois avec correction ; `max_steps=5` est le plafond par défaut. Inspection limitée à 100 tables et 100 colonnes ; au plus 8 profils par question, 30 secondes par table, 10 secondes par requête et 3 secondes d'attente de verrou. Les troncatures, noms absents/ambigus et erreurs sont signalés. Les profils contiennent des agrégats, jamais les lignes brutes. Les performances et la qualité du plan peuvent différer selon le modèle ; la parité vérifiée concerne la chaîne et les preuves pour des plans équivalents.
 
-### Observabilité de l’agent
+## 3. Fichiers et fonctionnalités existantes
 
-La réponse affiche les noms uniques des outils exécutés pour la question, ou « Aucun pour cette question. ». Une trace structurée complète des appels, arguments, résultats et durées des outils reste à ajouter. La limite d’étapes arrête l’agent même si le dernier résultat aurait nécessité un tour supplémentaire pour être résumé.
+| Fichier | Responsabilité |
+| --- | --- |
+| `app.py` | Chat, choix du modèle, uploads, connexion métier et RAG systématique |
+| `agents/agent.py` | Plan commun, validation, collecte, synthèse et preuves affichées |
+| `agents/adapters.py` | Authentification séparée, transports et décodage des réponses |
+| `backend/tools/inspect_schema.py` | Tables, colonnes, types, nullable ; pas de clés/relations |
+| `backend/tools/profile_table.py` | Lignes, NULL et répétitions par colonne |
+| `backend/business_db.py` | Connexions métier en lecture seule |
+| `backend/db.py` | Persistance et recherche vectorielle |
+| `backend/rag.py` | Recherche, reranking et génération RAG standalone Ollama |
+| `scripts/index.py` | Ingestion Markdown, hash et réutilisation des index |
+| `scripts/eval.py` | Évaluation documentaire, hors agent |
+| `tests/test_providers.py` | Régressions hors ligne, adaptateurs et Streamlit AppTest |
+
+La trace **Outils exécutés** indique les opérations tentées après ouverture de connexion, avec les tables qualifiées pour le profilage. Elle ne prouve pas leur succès. **Mesures vérifiées** affiche les agrégats indépendamment du texte du modèle et **Limites de collecte** indique les échecs partiels. Les passages figurent séparément dans l'expander. Une trace structurée complète (arguments, résultats, durée, coût) reste à développer.
+
+## 4. Vérifications reproductibles
+
+```bash
+uv run python -B -m unittest discover -s tests -p test_providers.py -v
+uv lock --check --offline
+git diff --check
+```
+
+Résultat de la revue : **18 tests simulés passent**. AppTest exerce `app.py` pour les cinq modèles : questions de données, documentation, schéma, ambiguïtés, base indisponible et audit combiné schéma/orders/règle documentaire. Les tests comparent les outils et faits chiffrés ; les formats JSON, erreurs sûres, bornes, polling et isolation des credentials sont aussi couverts. Fournisseurs, RAG et bases sont simulés, chargement de `.env` neutralisé et sockets externes bloquées. Ces tests ne mesurent ni qualité réelle ni latence et ne valident pas les accès cloud.
+
+Scénario manuel à exécuter seulement avec ses accès et coûts autorisés : « Inspecte commerce_demo, liste ses tables, identifie dans orders la colonne de référence commerciale, profile le total et les NULL de commerce_demo.orders, consulte la base documentaire sur les codes pays et cite la règle, puis distingue sources SQL et docs. » Attendre une inspection du schéma, le profilage ciblé orders et des sources documentaires, sans confondre une règle citée avec un contrôle SQL exécuté. Les nombres doivent être comparés au seed courant et aux données réellement chargées, pas déduits d'un test simulé.
+
+## 5. Limites et diagnostic
+
+- NULL n'est pas une chaîne vide ; le profilage ne vérifie ni espaces, emails, pays autorisés ni règles intertables. `duplicate_count = COUNT(colonne) - COUNT(DISTINCT colonne)` compte des répétitions supplémentaires non nulles, pas nécessairement des anomalies. Une table vide produit un pourcentage NULL indéfini ; certains types ne supportent pas `COUNT(DISTINCT)`.
+- Historique et paramètres métier restent dans la session Streamlit, sans persistance des conversations. Changer de modèle conserve l'historique et l'envoie au nouveau fournisseur avec passages et agrégats, sans mots de passe métier. Une nouvelle session demande une nouvelle configuration.
+- Documents/chunks persistent dans PostgreSQL ; plusieurs versions peuvent cohabiter. La recherche n'est pas isolée par session ni par base métier. L'historique n'est pas explicitement tronqué.
+- Le RAG s'exécute avant l'agent même pour une question SQL : une panne de la base vectorielle ou d'Ollama peut donc bloquer le parcours. `search_documentation` n'est pas encore implémenté.
+- **Incident signalé, non reproduit et non résolu** : schéma visible dans psql mais absent dans la session Streamlit. Vérifier la connexion enregistrée dans cette session et sa base/utilisateur affichés, puis comparer hôte, port, base, droits USAGE/SELECT et noms exacts avec psql. Le README fournit les requêtes de diagnostic. Ne pas conclure à une anomalie métier ni modifier les droits automatiquement.
 
 ## 6. Ce qui reste à développer
 
@@ -179,13 +115,13 @@ Critère de fin : chaque contrôle retrouve les anomalies attendues du jeu ficti
 - Enregistrer nom de l’outil, arguments, résultat, durée et erreur sans enregistrer les mots de passe.
 - Compter les tokens de tous les appels à Qwen d’une investigation ; distinguer ce total du coût des embeddings.
 - Tester table inexistante, absence de connexion, arguments invalides, erreur SQL et limite de tours.
-- Ajouter des tests unitaires avec appels Ollama simulés, puis une démonstration réelle complète.
+- Étendre les 18 tests simulés existants aux nouveaux contrôles, puis prévoir une démonstration réelle complète autorisée.
 
 Critère de fin : une investigation peut être relue et son résultat confirmé par du code, indépendamment de la formulation de la réponse.
 
 ### Priorité 3 — Faire du RAG un outil à la demande
 
-Créer un wrapper `search_documentation(question)` réutilisant `retrieve_passages()`. Retirer la recherche systématique de `app.py`, puis laisser Qwen choisir les outils. Prévoir un retour explicite si aucun document n’est disponible, et permettre les questions métier qui n’ont besoin que de SQL.
+Créer un wrapper `search_documentation(question)` réutilisant `retrieve_passages()`. Retirer la recherche systématique de `app.py`, puis intégrer ce choix au plan commun aux cinq modèles. Prévoir un retour explicite si aucun document n’est disponible, et permettre les questions métier qui n’ont besoin que de SQL.
 
 Critère de fin : une demande de schéma fonctionne sans document ; une question sur une règle récupère les passages ; une investigation peut combiner les deux.
 
@@ -206,7 +142,7 @@ Cette extension peut venir après les contrôles et l’action validée. Éviter
 ## 7. Évaluation : acquis et travail restant
 
 ```bash
-uv run scripts/eval.py
+uv run python -m scripts.eval
 ```
 
 Le script lit `tests/rag/test.jsonl` et écrit `tests/rag/resultats-YYYYMMDD-HHMMSS-ffffff.jsonl`. Le README utilise maintenant ce même préfixe.
@@ -247,7 +183,7 @@ Livrable : les investigations sont observables, la documentation est consultée 
 
 ### Travail commun
 
-- Installer et lancer le projet sur la machine d’Axel ; vérifier les deux outils actuels avant de développer.
+- Installer et lancer le projet sur la machine d’Axel ; vérifier les deux opérations SQL actuelles avant de développer.
 - Définir les 10 scénarios multiétapes et les 5 demandes ambiguës ou hors sujet, avec des critères de réussite vérifiables par du code lorsque nécessaire.
 - Intégrer les fonctionnalités progressivement et tester chaque parcours de bout en bout.
 - Effectuer l’évaluation finale, analyser les erreurs et mettre à jour le README.

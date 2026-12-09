@@ -21,7 +21,7 @@ tokenizer = None
 documentation_path = (
     Path(__file__).resolve().parent.parent
     / "data_quality_demo"
-    / "01_rag.md"
+    / "01_doc_metier.md"
 )
 
 def embed(texts, batch_size=16):
