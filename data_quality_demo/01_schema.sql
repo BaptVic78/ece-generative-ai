@@ -1,4 +1,4 @@
--- Exécuter dans une base de test PostgreSQL, avant 02_seed.sql.
+-- Exécuter dans une base de test PostgreSQL, avant 01_seed.sql.
 -- Le schéma est volontairement distinct de la base vectorielle du chatbot.
 -- Aucun DROP ni remplacement automatique d'un schéma existant.
 BEGIN;

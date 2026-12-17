@@ -1,6 +1,6 @@
 # Reprise du projet — Data Quality Investigator
 
-État relu le 9 décembre 2026. Auteurs : Axel Alacache et Victor Rouleau.
+État relu le 9 décembre 2026, mis à jour le 17 décembre 2026 (contrôles métier et règles validées). Auteurs : Axel Samvelyan et Victor Rouleau.
 
 ## 1. Reprendre sur sa machine
 
@@ -69,12 +69,16 @@ Normalement deux appels de génération, trois avec correction ; `max_steps=5` e
 | `agents/adapters.py` | Authentification séparée, transports et décodage des réponses |
 | `backend/tools/inspect_schema.py` | Tables, colonnes, types, nullable ; pas de clés/relations |
 | `backend/tools/profile_table.py` | Lignes, NULL et répétitions par colonne |
+| `backend/tools/quality_checks.py` | 23 contrôles métier SQL fixes (DQ-…), agrégats et échantillon borné |
+| `backend/validation_rules.py` | Propositions de règles, approbation liée à la proposition, référentiel `validation_rules` |
 | `backend/business_db.py` | Connexions métier en lecture seule |
 | `backend/db.py` | Persistance et recherche vectorielle |
 | `backend/rag.py` | Recherche, reranking et génération RAG standalone Ollama |
 | `scripts/index.py` | Ingestion Markdown, hash et réutilisation des index |
 | `scripts/eval.py` | Évaluation documentaire, hors agent |
 | `tests/test_providers.py` | Régressions hors ligne, adaptateurs et Streamlit AppTest |
+| `tests/test_quality_checks.py`, `tests/test_validation_rules.py` | Contrôles et règles ; tests PostgreSQL réels si `DQ_TEST_ADMIN_DSN` est défini |
+| `tests/test_agent_checks.py` | Actions `check`/`propose_rule`, masquage cloud, boutons d’approbation (AppTest) |
 
 La trace **Outils exécutés** indique les opérations tentées après ouverture de connexion, avec les tables qualifiées pour le profilage. Elle ne prouve pas leur succès. **Mesures vérifiées** affiche les agrégats indépendamment du texte du modèle et **Limites de collecte** indique les échecs partiels. Les passages figurent séparément dans l'expander. Une trace structurée complète (arguments, résultats, durée, coût) reste à développer.
 
@@ -95,12 +99,16 @@ Scénario manuel à exécuter seulement avec ses accès et coûts autorisés : �
 - NULL n'est pas une chaîne vide ; le profilage ne vérifie ni espaces, emails, pays autorisés ni règles intertables. `duplicate_count = COUNT(colonne) - COUNT(DISTINCT colonne)` compte des répétitions supplémentaires non nulles, pas nécessairement des anomalies. Une table vide produit un pourcentage NULL indéfini ; certains types ne supportent pas `COUNT(DISTINCT)`.
 - Historique et paramètres métier restent dans la session Streamlit, sans persistance des conversations. Changer de modèle conserve l'historique et l'envoie au nouveau fournisseur avec passages et agrégats, sans mots de passe métier. Une nouvelle session demande une nouvelle configuration.
 - Documents/chunks persistent dans PostgreSQL ; plusieurs versions peuvent cohabiter. La recherche n'est pas isolée par session ni par base métier. L'historique n'est pas explicitement tronqué.
+- Les valeurs observées des contrôles (dont les emails) sont affichées en clair dans l’interface et envoyées en clair à Qwen local ; pour les modèles cloud, les emails de l’historique et des preuves sont masqués (`c***@domaine`).
 - Le RAG s'exécute avant l'agent même pour une question SQL : une panne de la base vectorielle ou d'Ollama peut donc bloquer le parcours. `search_documentation` n'est pas encore implémenté.
 - **Incident signalé, non reproduit et non résolu** : schéma visible dans psql mais absent dans la session Streamlit. Vérifier la connexion enregistrée dans cette session et sa base/utilisateur affichés, puis comparer hôte, port, base, droits USAGE/SELECT et noms exacts avec psql. Le README fournit les requêtes de diagnostic. Ne pas conclure à une anomalie métier ni modifier les droits automatiquement.
 
 ## 6. Ce qui reste à développer
 
-### Priorité 1 — Ajouter des contrôles métier : `run_quality_checks()`
+### Priorité 1 — Ajouter des contrôles métier : `run_quality_checks()` — **fait le 17/12**
+
+Implémenté : 23 règles, action `check` (et `rules` dans `audit`), section « Contrôles métier vérifiés ». Critère de fin vérifié sur PostgreSQL réel : anomalies exactes du seed et zéro violation sur le seed sans anomalies. Voir le README, sections *Business-rule checks* et tests. Texte d’origine conservé ci-dessous.
+
 
 C’est le prochain outil recommandé. Avec l’inspection et le profilage, cela donnera trois outils métier réellement distincts.
 
@@ -125,7 +133,10 @@ Créer un wrapper `search_documentation(question)` réutilisant `retrieve_passag
 
 Critère de fin : une demande de schéma fonctionne sans document ; une question sur une règle récupère les passages ; une investigation peut combiner les deux.
 
-### Priorité 4 — Ajouter l’action soumise à validation
+### Priorité 4 — Ajouter l’action soumise à validation — **fait le 17/12**
+
+Implémenté : action `propose_rule` (4 modèles structurés), aperçu en lecture seule, boutons Approuver/Refuser, référentiel `genai_project.validation_rules`, règles `USR-…` exécutables par `check`. Critère de fin vérifié : sans approbation, aucune écriture (tests hors ligne et PostgreSQL). Texte d’origine conservé ci-dessous.
+
 
 Implémenter `save_validation_rules()` avec un aperçu précis dans Streamlit et une approbation explicite avant l’enregistrement. Le modèle ne doit pas pouvoir accorder lui-même l’autorisation.
 
@@ -154,6 +165,8 @@ Les champs nommés `recall@1`, `recall@3`, `recall@5` indiquent la présence d�
 `réponse_correcte` et `citation_correcte` restent à annoter ; le script ne calcule pas automatiquement l’exactitude ni la qualité de l’abstention. Les tokens enregistrés sont ceux de l’appel de génération, pas ceux des embeddings ou d’une investigation multi-outils.
 
 Pour le rendu, compléter le jeu conformément à la grille montrée dans les consignes : au moins 40 cas, dont 20 documentaires, 5 abstentions, 10 tâches en plusieurs étapes et 5 demandes ambiguës ou hors sujet. Les 15 derniers cas concernent le comportement de l’agent, pas simplement 15 questions supplémentaires sur le Markdown. Revalider la grille sur les consignes officielles avant le rendu final.
+
+Brouillon proposé le 17/12 : `tests/agent/scenarios.jsonl` contient 10 tâches multiétapes (AG-01 à AG-10) et 5 demandes ambiguës ou hors sujet (AM-01 à AM-05). Les clés attendues proviennent des contrôles vérifiés sur PostgreSQL réel (`EXPECTED_FAILURES` dans `tests/test_quality_checks.py`). Aucun script ne les exécute encore : à relire et brancher ensemble sur l'évaluation de l'agent.
 
 Pour chaque tâche agentique, définir un état final vérifiable : contrôles exécutés et résultats attendus, règle enregistrée après approbation, absence d’écriture après refus, etc. Comparer les niveaux LLM seul / RAG / agent sur les cas appropriés, en séparant qualité documentaire, succès des tâches, coût et latence. Ne pas sélectionner uniquement les cas réussis et conserver des cas non utilisés pour ajuster le prompt.
 
