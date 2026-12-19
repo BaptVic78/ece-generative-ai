@@ -80,6 +80,7 @@ class OpenAIAdapter:
 
     def generate(self, messages):
         response = self.client.responses.create(model=self.model, input=messages)
+        self.tokens = getattr(getattr(response, "usage", None), "total_tokens", None)
         return response.output_text
 
 
@@ -97,6 +98,8 @@ class OllamaAdapter:
             )
         except (httpx.TransportError, ConnectionError):
             raise ProviderError("Ollama indisponible ou délai dépassé. Réessaie avec une demande plus courte.") from None
+        counts = (getattr(response, "prompt_eval_count", None), getattr(response, "eval_count", None))
+        self.tokens = sum(counts) if all(isinstance(v, int) for v in counts) else None
         return response.message.content or ""
 
 
@@ -151,6 +154,7 @@ class SnowflakeAdapter:
                 "model": self.model, "messages": messages, "stream": False,
                 "max_tokens": 4096,
             })
+            self.tokens = data.get("usage", {}).get("total_tokens")
             message = data["choices"][0]["message"]
             if message.get("tool_calls"):
                 raise ProviderError("Réponse inattendue : l’application attend du texte.")
@@ -175,6 +179,11 @@ class SnowflakeAdapter:
             value = os.getenv(f"SNOWFLAKE_SQL_{name.upper()}")
             if value:
                 body[name] = value
+        if getattr(self, "measure", False):
+            body["statement"] = (
+                "SELECT AI_COMPLETE(model => ?, prompt => ?, "
+                "model_parameters => {'temperature':0,'max_tokens':512}, show_details => TRUE) AS RESPONSE"
+            )
         status, data = self.request("POST", "/api/v2/statements", json=body,
                                     params={"requestId": str(uuid.uuid4())})
         deadline = time.monotonic() + 180
@@ -186,7 +195,16 @@ class SnowflakeAdapter:
                 raise ProviderError("Délai de suivi Snowflake dépassé. La requête n’a pas été renvoyée.")
             time.sleep(2)
             status, data = self.request("GET", f"/api/v2/statements/{handle}")
-        return decode_sql_completion(data["data"][0][0])
+        value = data["data"][0][0]
+        self.tokens = None
+        if getattr(self, "measure", False):
+            try:
+                envelope = json.loads(value)
+            except ValueError:
+                envelope = None
+            if isinstance(envelope, dict) and isinstance(envelope.get("usage"), dict):
+                self.tokens = envelope["usage"].get("total_tokens")
+        return decode_sql_completion(value)
 
 
 @contextmanager

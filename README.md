@@ -1,5 +1,44 @@
 # Data Quality Investigator: An AI Assistant for Investigating Data Quality
 
+## Reproduce the evaluation
+
+Run `python eval.py` from the repository root with Python 3.12. This rebuilds the
+four-level table from the published JSONL files using only the standard library.
+See [protocol and scoring limits](evaluation/PROTOCOL.md). The live benchmark
+uses Claude via Snowflake Cortex. Other generation providers are not covered by
+these published measurements.
+
+### Live run on a disposable local PostgreSQL instance
+
+Use a fresh local cluster with pgvector installed. Never point these commands
+at a working database. The example uses port 55382. Use `uv sync --locked`
+and activate the virtual environment, or install `python -m pip install -r requirements.txt`
+in a clean Python 3.12 environment. The export comes from `uv.lock`.
+Copy `.env.example` to a private `.env`. Set DB_HOST=127.0.0.1, DB_PORT=55382,
+DB_NAME=dq_eval, the local DB_USER and DB_PASSWORD, EVAL_DATABASE=dq_eval,
+EVAL_PROVIDER=Claude and the Snowflake account, PAT and warehouse as needed.
+Use a local Ollama server and allow the tokenizer and reranker to download on first use.
+
+```bash
+ollama pull qwen3-embedding:0.6b
+createdb -h 127.0.0.1 -p 55382 -U postgres dq_eval
+psql -X -h 127.0.0.1 -p 55382 -U postgres -d dq_eval -v ON_ERROR_STOP=1 -f data_quality_demo/01_schema.sql
+psql -X -h 127.0.0.1 -p 55382 -U postgres -d dq_eval -v ON_ERROR_STOP=1 -f data_quality_demo/01_seed.sql
+psql -X -h 127.0.0.1 -p 55382 -U postgres -d dq_eval -v ON_ERROR_STOP=1 -f postgresql/dbvector_schema.sql
+psql -X -h 127.0.0.1 -p 55382 -U postgres -d dq_eval -v ON_ERROR_STOP=1 -f postgresql/validation_rules_schema.sql
+python -m scripts.index
+python eval.py --live --smoke --out runs/smoke
+python eval.py --live --workers 4 --out runs/full
+python eval.py --out runs/full
+```
+
+Use a new output directory each time. Live calls incur charges and transmit
+fictional questions, excerpts and filtered evidence. The smoke run covers eight
+requests and cannot measure pass^3. The full run covers 200 requests, some
+requiring several model calls. The script checks the supplied dataset and
+Markdown before generation. The test user needs CREATE permission in dq_eval.
+The `uv run python` prefix also works in place of `python`.
+
 ## Description
 
 Data Quality Investigator is a local Streamlit application that helps users
@@ -114,7 +153,12 @@ uv run streamlit run app.py
 
 ### Choose a model
 
-Use the model selector in the Streamlit sidebar.
+Use the model and level controls in the Streamlit sidebar. Level 0 uses only
+the question, level 1 adds dense retrieval, level 2 adds tools and level 3
+(default) adds reranking. Uploading files still indexes them independently
+of the selected answer level. Expand the last trace to download session JSONL.
+For the evaluation fixture connect to dq_eval and ask
+`Inspecte commerce_demo, profile orders puis contrôle DQ-P02.`
 
 | Menu label | Model identifier |
 | --- | --- |
@@ -124,7 +168,7 @@ Use the model selector in the Streamlit sidebar.
 | Kimi K3.1 Pro | `kimi-k3.1-pro` |
 | Gemini 4 Hydrogen | `gemini-4-hydrogen` |
 
-All five choices use the same investigation workflow in `agents/agent.py`.
+At levels 2 and 3, all five choices use the same investigation workflow in `agents/agent.py`.
 The selected model proposes a JSON plan for a documentary answer, schema
 inspection, table profiling or a combined audit. Python strictly validates the action and scope,
 resolves requested tables against actual PostgreSQL metadata, then runs the
@@ -133,7 +177,7 @@ current schema/profile evidence and collection limits to write its answer.
 This workflow uses ordinary text generation for every model, independently of
 provider-specific native function calling.
 
-Local Qwen embeddings through Ollama and a CPU sentence-transformers reranker (`cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`) retrieve passages for every question. The reranker does not use Ollama; its first use may download model weights.
+Local Qwen embeddings through Ollama and a CPU sentence-transformers reranker (`cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`) retrieve passages at level 3. Levels 1 and 2 use dense search alone. The reranker does not use Ollama; its first use may download model weights.
 History remains available when switching models. Quality of plan selection and
 answer wording may vary between models; valid equivalent plans collect the same
 categories of evidence. Invalid plans request clarification and execute no
@@ -359,7 +403,7 @@ This business connection is separate from the vector database configured
 in `.env`. Future investigation tools can use
 `business_db_connection(st.session_state["business_db_config"])`.
 
-### Evaluate the RAG
+### Legacy RAG-only evaluation
 
 ```bash
 uv run python -m scripts.eval
@@ -382,7 +426,7 @@ We can also deduce accuracy, by comparing the expected answer with the generated
 
 ## Session state and troubleshooting
 
-Chat history and business connection settings live only in the current Streamlit session; they are not saved as a persistent conversation. Switching models keeps the same history. Documents and chunks persist in the RAG database and are not isolated by session or business database. Retrieval runs in the app before every question, so Ollama embeddings and the vector database remain dependencies even for SQL questions. `search_documentation` is a proposed future tool, not an implemented agent operation.
+Chat history and business connection settings live only in the current Streamlit session; they are not saved as a persistent conversation. Switching models keeps the same history. Documents and chunks persist in the RAG database and are not isolated by session or business database. Retrieval runs at levels 1 to 3, so Ollama embeddings and the vector database remain dependencies even for SQL questions. `search_documentation` is a proposed future tool, not an implemented agent operation.
 
 A reported issue remains **unreproduced and unresolved**: a schema visible in psql was not visible in the Streamlit session. Re-enter and test the business connection in that session; check its displayed database/user and compare host, port, database and user with psql. Using the same connection in psql, inspect:
 
