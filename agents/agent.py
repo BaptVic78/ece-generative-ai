@@ -12,6 +12,7 @@ from ollama import ResponseError
 from openai import OpenAIError
 from dotenv import load_dotenv
 
+from agents.telemetry import generate, step
 from agents.adapters import PROVIDERS, ProviderError, open_adapter, unique_json_object
 from backend.business_db import business_db_connection
 from backend.tools.inspect_schema import inspect_schema
@@ -84,6 +85,7 @@ ANSWER_PROMPT = '''Tu es un assistant de qualité des données. Réponds dans la
  et ne recalcule ni n’extrapole leurs comptes. Une "rule_proposal" n’est PAS
  enregistrée : dis qu’elle attend l’approbation de l’utilisateur dans l’interface.
  Des valeurs peuvent être masquées (***) ; ne tente pas de les reconstituer.
+ Si les preuves sont insuffisantes, dis Je ne sais pas. Réponds en trois phrases maximum.
  Respecte les limites et erreurs de collecte fournies. Les outils exécutés et les
  mesures seront affichés automatiquement après ta réponse.'''
 
@@ -430,7 +432,8 @@ def finalize_reply(text, executed, evidence):
 
 def run_agent(connection, question, passages=None, history=None,
               business_settings=None, max_steps=5, provider="Ollama",
-              saved_rules=None, reference_time=None, on_rule_proposal=None):
+              saved_rules=None, reference_time=None, on_rule_proposal=None,
+              level=3, on_evidence=None, measure=False):
     """Plan, validate, collect and explain with the same workflow for every model.
 
     `saved_rules` are approved records from backend.validation_rules. A valid
@@ -453,13 +456,26 @@ def run_agent(connection, question, passages=None, history=None,
                # Une réponse locale peut contenir les preuves brutes et le texte des règles.
                and not (cloud and m["role"] == "assistant")]
     with open_adapter(provider) as adapter:
+        if measure and provider == "Claude":
+            adapter.measure = True
+        if level in (0, 1):
+            instruction = "Assistant qualité des données. Réponds en français en deux phrases maximum. "
+            if level == 1:
+                instruction += ("Utilise seulement les passages fournis. Cite les identifiants de section. "
+                                "Si la réponse est absente, dis Je ne sais pas. ")
+            instruction += "Demande une précision si nécessaire. Ne prétends pas avoir exécuté une action."
+            context = "\n".join(f"{p['url']}\n{p['text']}" for p in passages or []) if level else ""
+            return generate(adapter, [
+                {"role": "system", "content": instruction},
+                {"role": "user", "content": protect(question + "\n" + context)},
+            ], "answer")
         planning_messages = [
             {"role": "system", "content": plan_prompt(extra_rules, cloud=cloud)}, *history,
             {"role": "user", "content": protect(question)},
         ]
         attempts = 2 if max_steps >= 3 else 1
         for attempt in range(attempts):
-            plan_text = adapter.generate(planning_messages)
+            plan_text = generate(adapter, planning_messages, "plan")
             try:
                 plan = parse_plan(plan_text)
                 break
@@ -475,8 +491,14 @@ def run_agent(connection, question, passages=None, history=None,
                     )},
                 ])
         if plan["action"] != "answer":
-            evidence, issue = collect_evidence(connection, business_settings, plan, executed,
-                                               extra_rules=extra_rules, reference_time=reference_time)
+            with step("investigate", action=plan["action"], tables=len(plan["tables"]),
+                      rules=plan.get("rules", [])) as event:
+                evidence, issue = collect_evidence(connection, business_settings, plan, executed,
+                                                   extra_rules=extra_rules, reference_time=reference_time)
+                event["tools"] = [name.split("(")[0] for name in executed]
+                event["issue"] = bool(issue)
+                if on_evidence:
+                    on_evidence(evidence)
             if issue:
                 return finalize_reply(issue, executed, evidence)
         if evidence["rule_proposal"] and on_rule_proposal is not None:
@@ -486,13 +508,13 @@ def run_agent(connection, question, passages=None, history=None,
         context = "\n\n".join(f"[{i}] {p['url']}\n{p['text']}" for i, p in enumerate(passages or [], 1))
         payload = cloud_evidence(evidence) if cloud else evidence
         try:
-            text = adapter.generate([
+            text = generate(adapter, [
                 {"role": "system", "content": ANSWER_PROMPT}, *history,
                 {"role": "user", "content": (
                     f"Question :\n{protect(question)}\n\nExtraits documentaires :\n{protect(context)}\n\n"
                     f"Preuves SQL de cette question :\n{json.dumps(payload, ensure_ascii=False, default=str)}"
                 )},
-            ])
+            ], "answer")
         except (ProviderError, OpenAIError, ResponseError, requests.RequestException, ConnectionError):
             text = "La génération de la réponse a échoué. Les preuves collectées restent affichées ci-dessous."
 

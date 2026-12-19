@@ -1,3 +1,4 @@
+import json
 import sys
 from datetime import date, datetime, time, timezone
 from pathlib import Path
@@ -15,6 +16,7 @@ from backend.db import db_connection
 from backend.business_db import business_db_connection
 from scripts.index import index_markdown
 from backend.rag import retrieve_passages
+from agents.telemetry import recording, step, total_tokens
 from agents.agent import run_agent
 from agents.adapters import PROVIDERS, ProviderError
 from backend import validation_rules as rules_store
@@ -161,6 +163,13 @@ provider = st.sidebar.selectbox(
     list(PROVIDERS),
     format_func=PROVIDERS.get,
 )
+level = st.sidebar.radio(
+    "Niveau", [0, 1, 2, 3], index=3,
+    format_func=["0 · LLM seul", "1 · RAG dense", "2 · Agent", "3 · Agent + reclassement"].__getitem__,
+)
+if level != st.session_state.get("previous_level", level):
+    st.session_state.pop("pending_rule", None)
+st.session_state["previous_level"] = level
 reference_day = st.sidebar.date_input(
     "Date de référence de l’audit (UTC)", value=date(2026, 10, 31),
     help="Les contrôles comparent les dates à la fin de cette journée (23:59:59 UTC).",
@@ -168,7 +177,7 @@ reference_day = st.sidebar.date_input(
 reference_time = datetime.combine(reference_day, time(23, 59, 59), tzinfo=timezone.utc)
 
 display_database_settings()
-saved_rules = load_saved_rules()
+saved_rules = load_saved_rules() if level >= 2 else []
 display_saved_rules(saved_rules)
 
 if "messages" not in st.session_state:
@@ -207,6 +216,7 @@ if submission is not None:
 
         with st.chat_message("assistant"):
             upload_results = []
+            steps = None
             try:
                 if files:
                     with st.spinner("Lecture des documents…"):
@@ -227,9 +237,11 @@ if submission is not None:
 
                 if prompt:
                     start = perf_counter()
-                    with st.spinner("Recherche documentaire et investigation…"):
-                        with db_connection() as vector_connection:
-                            passages = retrieve_passages(vector_connection, prompt)
+                    with recording() as steps, st.spinner("Investigation…"):
+                        passages = []
+                        if level:
+                            with step("retrieve", k=5, rerank=level == 3), db_connection() as vector_connection:
+                                passages = retrieve_passages(vector_connection, prompt, reranking=level == 3)
 
                         settings = st.session_state.get("business_db_config")
                         reply = run_agent(
@@ -239,6 +251,8 @@ if submission is not None:
                             history=history,
                             business_settings=settings,
                             provider=provider,
+                            level=level,
+                            measure=True,
                             saved_rules=saved_rules,
                             reference_time=reference_time,
                             on_rule_proposal=lambda proposal: st.session_state.update(
@@ -280,8 +294,22 @@ if submission is not None:
                 )
                 st.error(reply)
 
+            if steps is not None:
+                st.session_state.setdefault("traces", []).append({
+                    "level": level, "provider": provider, "steps": steps,
+                    "tokens": total_tokens(steps), "seconds": round(perf_counter() - start, 3),
+                })
             st.session_state.messages.append(
                 {"role": "assistant", "content": reply}
             )
 
 display_pending_rule()
+
+if st.session_state.get("traces"):
+    with st.expander("Trace de la dernière question"):
+        st.json(st.session_state.traces[-1])
+        st.download_button(
+            "Exporter les traces JSONL",
+            "".join(json.dumps(t, ensure_ascii=False) + "\n" for t in st.session_state.traces),
+            file_name="traces.jsonl", mime="application/x-ndjson",
+        )
