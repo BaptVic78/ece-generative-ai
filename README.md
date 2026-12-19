@@ -1,5 +1,7 @@
 # Data Quality Investigator
 
+Veuillez retrouver le rapport et la vidéo finale dans le dossier [`livrables/`](livrables/).
+
 A Streamlit assistant for investigating data quality in a fictional PostgreSQL shop, Atelier Nord. It retrieves documented business rules, inspects tables, and runs 23 predefined business checks. New validation rules require approval.
 
 ## Reproduce the published results
