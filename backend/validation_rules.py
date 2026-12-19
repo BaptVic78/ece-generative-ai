@@ -211,6 +211,7 @@ def describe(proposal):
 def ensure_rules_schema(connection):
     with connection.transaction():
         with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(2026121901)")
             cursor.execute(SCHEMA_SQL.read_text(encoding="utf-8"))
 
 

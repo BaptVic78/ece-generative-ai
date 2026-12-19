@@ -1,5 +1,6 @@
 """Shared, validated investigation workflow for every model."""
 
+from copy import deepcopy
 import json
 import re
 from contextlib import nullcontext
@@ -28,7 +29,7 @@ MAX_PROFILE_TABLES = 8
 MAX_SCHEMA_TABLES = 100
 MAX_COLUMNS = 100
 MAX_RULES = 40
-RULE_ID = re.compile(r"(DQ|USR)-[A-Z0-9]{1,6}")
+RULE_ID = re.compile(r"(?:DQ-[A-Z0-9]{1,6}|USR-[0-9]{1,19})")
 LOCAL_PROVIDERS = {"Ollama"}
 EMAIL = re.compile(r"\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 
@@ -94,12 +95,47 @@ def empty_evidence():
 
 def mask_sensitive(text):
     """Hide email local parts before text leaves the machine for a cloud model."""
-    return EMAIL.sub(lambda m: f"{m.group(1)}***@{m.group(2)}", text)
+    def redact(match):
+        token = match[0]
+        if "@" not in token:
+            return token
+        address = EMAIL.fullmatch(token)
+        return f"{address[1]}***@{address[2]}" if address else "[masqué]"
+
+    return re.sub(r"\S+", redact, text)
 
 
-def plan_prompt(extra_rules=()):
-    lines = [f"- {rule.rule_id} ({rule.severity}, {rule.table}) : {rule.description}"
-             for rule in (*RULES, *extra_rules)]
+def cloud_evidence(evidence):
+    """Filter structured SQL results without changing the local report."""
+    safe = deepcopy(evidence)
+    checks = (safe["checks"] or {}).get("results", [])[:]
+    item = safe["rule_proposal"]
+    if item:
+        item["proposal"].pop("description", None)
+        item["proposal"].pop("params", None)
+        if item["preview"]:
+            checks.append(item["preview"])
+    for result in checks:
+        custom = result["rule_id"].startswith("USR-") or result["rule_id"] == "PROPOSITION"
+        if custom:
+            result.pop("description", None)
+        for sample in result.get("sample_failures", []):
+            value = sample.get("observed")
+            if custom:
+                sample.pop("observed", None)
+            elif result["rule_id"] in ("DQ-C01", "DQ-C02"):
+                sample["observed"] = (mask_sensitive(value) if value and EMAIL.fullmatch(value)
+                                      else "[masqué]")
+            elif isinstance(value, str):
+                sample["observed"] = mask_sensitive(value)
+    return safe
+
+
+def plan_prompt(extra_rules=(), cloud=False):
+    lines = [f"- {r.rule_id} ({r.severity}, {r.table}) : {r.description}" for r in RULES]
+    for rule in extra_rules:
+        detail = f"colonne {rule.identifiers['column']}" if cloud else rule.description
+        lines.append(f"- {rule.rule_id} ({rule.severity}, {rule.table}) : {detail}")
     return PLAN_PROMPT.replace("{catalogue}", "\n".join(lines))
 
 
@@ -312,7 +348,7 @@ def propose(db, plan, tables, schema, executed, evidence, reference_time):
         pass
     if preview is None or preview["status"] == "error":
         evidence["limitations"].append("Aperçu de la règle proposée indisponible (motif, droits ou délai SQL).")
-        preview = None
+        return evidence, "Aperçu impossible. La règle ne peut pas être approuvée."
     evidence["rule_proposal"] = {"proposal": proposal, "preview": preview}
     return evidence, None
 
@@ -324,7 +360,9 @@ def format_checks(checks):
         if result["status"] == "error":
             lines.append(f"{head} — non exécuté")
             continue
-        if result["failed_count"]:
+        if result["status"] == "not_evaluable" or not result["checked_count"]:
+            line = f"{head} — aucune ligne évaluable"
+        elif result["failed_count"]:
             examples = ", ".join(
                 f"{s['entity_id']} ({s['observed']})" if s["observed"] else s["entity_id"]
                 for s in result["sample_failures"])
@@ -405,16 +443,19 @@ def run_agent(connection, question, passages=None, history=None,
         raise ValueError("max_steps doit être supérieur ou égal à 1.")
     reference_time = reference_time or DEFAULT_REFERENCE_TIME
     extra_rules = [to_rule(record, record["rule_id"]) for record in saved_rules or []]
-    protect = (lambda text: text) if provider in LOCAL_PROVIDERS else mask_sensitive
+    cloud = provider not in LOCAL_PROVIDERS
+    protect = mask_sensitive if cloud else lambda text: text
     executed = []
     evidence = empty_evidence()
-    history = [{"role": m["role"], "content": protect(m["content"]) if m["role"] == "assistant" else m["content"]}
+    history = [{"role": m["role"], "content": protect(m["content"])}
                for m in history or []
-               if m["role"] in ("user", "assistant") and isinstance(m["content"], str)]
+               if m["role"] in ("user", "assistant") and isinstance(m["content"], str)
+               # Une réponse locale peut contenir les preuves brutes et le texte des règles.
+               and not (cloud and m["role"] == "assistant")]
     with open_adapter(provider) as adapter:
         planning_messages = [
-            {"role": "system", "content": plan_prompt(extra_rules)}, *history,
-            {"role": "user", "content": question},
+            {"role": "system", "content": plan_prompt(extra_rules, cloud=cloud)}, *history,
+            {"role": "user", "content": protect(question)},
         ]
         attempts = 2 if max_steps >= 3 else 1
         for attempt in range(attempts):
@@ -443,12 +484,13 @@ def run_agent(connection, question, passages=None, history=None,
         if attempt + 1 >= max_steps:
             return finalize_reply("La limite d’appels au modèle est atteinte. Les mesures collectées figurent ci-dessous.", executed, evidence)
         context = "\n\n".join(f"[{i}] {p['url']}\n{p['text']}" for i, p in enumerate(passages or [], 1))
+        payload = cloud_evidence(evidence) if cloud else evidence
         try:
             text = adapter.generate([
                 {"role": "system", "content": ANSWER_PROMPT}, *history,
                 {"role": "user", "content": (
-                    f"Question :\n{question}\n\nExtraits documentaires :\n{context}\n\n"
-                    f"Preuves SQL de cette question :\n{protect(json.dumps(evidence, ensure_ascii=False, default=str))}"
+                    f"Question :\n{protect(question)}\n\nExtraits documentaires :\n{protect(context)}\n\n"
+                    f"Preuves SQL de cette question :\n{json.dumps(payload, ensure_ascii=False, default=str)}"
                 )},
             ])
         except (ProviderError, OpenAIError, ResponseError, requests.RequestException, ConnectionError):

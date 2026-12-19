@@ -111,6 +111,35 @@ class PostgresTests(unittest.TestCase):
             rules.ensure_rules_schema(connection)
             return connection.execute("SELECT COUNT(*) FROM validation_rules").fetchone()[0]
 
+    def test_migrate_legacy_ids_without_renumbering(self):
+        with self.app() as conn:
+            conn.execute("CREATE SCHEMA legacy")
+            conn.execute("SET LOCAL search_path TO legacy")
+            conn.execute("""
+                CREATE TABLE validation_rules (
+                    id bigserial PRIMARY KEY,
+                    rule_id text GENERATED ALWAYS AS ('USR-' || LPAD(id::text, 3, '0')) STORED UNIQUE
+                )
+            """)
+            conn.execute("INSERT INTO validation_rules(id) VALUES (1), (100), (1234)")
+            for _ in range(2):
+                rules.ensure_rules_schema(conn)
+            conn.execute("INSERT INTO validation_rules(id) VALUES (1235), (10000)")
+            rows = conn.execute("SELECT rule_id FROM validation_rules ORDER BY id").fetchall()
+            self.assertEqual([r[0] for r in rows], ["USR-001", "USR-100", "USR-123", "USR-1235", "USR-10000"])
+            conn.rollback()
+
+    def test_new_schema_accepts_four_digits(self):
+        with self.app() as conn:
+            conn.execute("CREATE SCHEMA fresh")
+            conn.execute("SET LOCAL search_path TO fresh")
+            rules.ensure_rules_schema(conn)
+            conn.execute("ALTER SEQUENCE validation_rules_id_seq RESTART WITH 1000")
+            proposal = rules.validate_proposal(COUNTRY, "customers", CUSTOMERS)
+            self.assertEqual(rules.save_validation_rule(conn, proposal, rules.approve(proposal), "demo"),
+                             "USR-1000")
+            conn.rollback()
+
     def test_refusal_saves_nothing_then_approval_saves_one_rule(self):
         proposal = rules.validate_proposal(COUNTRY, "customers", CUSTOMERS)
         with self.app() as connection, self.assertRaises(rules.ApprovalError):

@@ -7,6 +7,7 @@ import time
 import uuid
 from contextlib import contextmanager
 
+import httpx
 import requests
 from ollama import Client
 from openai import OpenAI
@@ -89,10 +90,13 @@ class OllamaAdapter:
                              timeout=180)
 
     def generate(self, messages):
-        response = self.client.chat(
-            model=self.model, messages=messages, think=False,
-            options={"temperature": 0, "num_predict": 2048, "num_ctx": 8192},
-        )
+        try:
+            response = self.client.chat(
+                model=self.model, messages=messages, think=False,
+                options={"temperature": 0, "num_predict": 2048, "num_ctx": 8192},
+            )
+        except (httpx.TransportError, ConnectionError):
+            raise ProviderError("Ollama indisponible ou délai dépassé. Réessaie avec une demande plus courte.") from None
         return response.message.content or ""
 
 

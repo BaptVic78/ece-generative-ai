@@ -178,7 +178,7 @@ OPENAI_MODEL=gpt-6-luna
 ```
 
 The OpenAI SDK is included in `uv sync --locked`. Model access and API quota
-must be available for your key. OpenAI receives the conversation history,
+must be available for your key. OpenAI receives previous user questions,
 retrieved document passages and tool results. The chat history is shared when
 switching providers. Business connection credentials stay in Python.
 
@@ -232,7 +232,7 @@ is configured, supply an existing authorized warehouse through
 `SNOWFLAKE_SQL_WAREHOUSE`. SQL request errors include this configuration hint. PostgreSQL business settings
 are configured separately in Streamlit.
 
-Cloud choices send the chat history and retrieved passages to the selected
+Cloud choices send previous user questions and retrieved passages to the selected
 provider, including the current aggregate tool results for data questions. Business database credentials stay
 in the Python tool wrappers. Provider errors shown in the UI omit remote response
 bodies and tokens. API calls can incur charges when you run the application.
@@ -278,9 +278,20 @@ proposal saves nothing. Approved rules get an id `USR-001`… and are stored in
 executed by `check` like the predefined rules. No model-written SQL is stored
 or executed.
 
-With a cloud model, email addresses in previous answers and tool results are
-masked (`c***@example.com`) before being sent. The local Qwen model and the
-interface keep the full values.
+Cloud requests omit previous assistant answers because they may contain raw
+local evidence. They also omit stored rule descriptions, proposal parameters
+and custom rule sample values. Malformed email observations are redacted.
+Email addresses in questions, passages and built-in email checks are masked (`c***@example.com`) before being sent. The local Qwen model and the
+interface keep the full values. This does not anonymize arbitrary free text.
+Use only questions and documents permitted for the selected provider.
+
+A pending rule requires a successful preview and expires on reconnection.
+On first use, the application upgrades the generated rule ID expression in
+its own database. Existing identifiers are preserved, including legacy IDs
+affected by truncation. New IDs have at least three digits. Run the schema
+script as the table owner during a maintenance window for large tables.
+On PostgreSQL 12–16 the generated column is recreated in a transaction.
+Dependent views or foreign keys must be handled by the owner before upgrading.
 
 ### Run offline provider tests
 

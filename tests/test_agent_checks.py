@@ -71,6 +71,66 @@ class AgentTests(unittest.TestCase):
             reply = agent.run_agent(self.connection, "Question", provider=provider, **kwargs)
         return reply, adapter
 
+    def test_cloud_filters_fields_before_serialization(self):
+        saved = validation_rules.validate_proposal(
+            {**PROPOSAL, "description": "texte privé"}, "customers", SCHEMA)
+        result = {**EMAIL_RESULT, "rule_id": "DQ-C01", "sample_failures": [
+            {"entity_id": "6", "observed": "Aline@interne"},
+            {"entity_id": "8", "observed": "adresse-invalide"}]}
+        custom = {**result, "rule_id": "USR-1000000", "description": "texte privé"}
+        with patch.object(agent, "inspect_schema", return_value=SCHEMA), \
+                patch.object(agent, "run_quality_checks", return_value={**CHECKS, "results": [result, custom]}):
+            reply, adapter = self.run_agent(
+                [plan("check", rules=["DQ-C01", "USR-1000000"]), "ok"], provider="Claude",
+                saved_rules=[{**saved, "rule_id": "USR-1000000"}],
+                history=[{"role": "assistant", "content": "texte privé"}])
+        sent = json.dumps(adapter.calls, ensure_ascii=False)
+        self.assertIn("USR-1000000", sent)
+        for raw in ("Aline@interne", "adresse-invalide", "texte privé"):
+            self.assertNotIn(raw, sent)
+        self.assertIn("Aline@interne", reply)
+
+    def test_cloud_omits_proposal_details(self):
+        item = {"proposal": {"description": "private", "params": {"values": ["private"]}},
+                "preview": {**EMAIL_RESULT, "rule_id": "PROPOSITION", "description": "private"}}
+        safe = agent.cloud_evidence({**agent.empty_evidence(), "rule_proposal": item})
+        self.assertNotIn("private", json.dumps(safe))
+        self.assertNotIn("client5", json.dumps(safe))
+        self.assertIn("params", item["proposal"])
+
+    def test_timeout_preserves_sql_results(self):
+        import httpx
+        from types import SimpleNamespace
+        response = SimpleNamespace(message=SimpleNamespace(content=plan("check", rules=["DQ-C02"])))
+        with patch.object(adapters, "Client") as client, patch.object(adapters, "required_setting", return_value="model"), \
+                patch.object(agent, "inspect_schema", return_value=SCHEMA), \
+                patch.object(agent, "run_quality_checks", return_value=CHECKS):
+            client.return_value.chat.side_effect = [response, httpx.ReadTimeout("private")]
+            reply = agent.run_agent(self.connection, "test")
+            self.assertIn("run_quality_checks(DQ-C02)", reply)
+            self.assertIn("2 échec(s)", reply)
+            self.assertNotIn("private", reply)
+            client.return_value.chat.side_effect = httpx.ConnectError("private")
+            with self.assertRaises(adapters.ProviderError):
+                agent.run_agent(self.connection, "test")
+
+    def test_no_approval_after_preview_error(self):
+        received = []
+        with patch.object(agent, "inspect_schema", return_value=SCHEMA), \
+                patch.object(agent, "run_quality_checks", return_value={"results": [{"status": "error"}]}):
+            reply, adapter = self.run_agent([plan("propose_rule", ["customers"], proposal=PROPOSAL)],
+                                            on_rule_proposal=received.append)
+        self.assertEqual(received, [])
+        self.assertIn("Aperçu impossible", reply)
+        self.assertEqual(len(adapter.calls), 1)
+
+    def test_zero_checked_is_not_conformity(self):
+        result = {**EMAIL_RESULT, "status": "not_evaluable", "checked_count": 0, "failed_count": 0,
+                  "not_evaluable_count": 2, "sample_not_evaluable": ["8", "9"]}
+        reply = agent.format_checks({**CHECKS, "results": [result]})
+        self.assertNotIn("conforme", reply)
+        self.assertIn("8, 9", reply)
+
     def test_plan_validation(self):
         valid = [plan("check"), plan("check", ["customers"], rules=["DQ-C01", "USR-001"]),
                  plan("audit", ["orders"], "commerce_demo", rules=["DQ-O05"]),
@@ -188,6 +248,45 @@ class AgentTests(unittest.TestCase):
 class ApprovalInterfaceTests(unittest.TestCase):
     """Only the Streamlit buttons can save; refusal and new questions save nothing."""
 
+    def test_streamlit_timeout_and_failed_preview(self):
+        import httpx
+        from types import SimpleNamespace
+        from streamlit.testing.v1 import AppTest
+
+        def response(text):
+            return SimpleNamespace(message=SimpleNamespace(content=text))
+
+        rag = ModuleType("backend.rag")
+        rag.retrieve_passages = MagicMock(return_value=[])
+        index = ModuleType("scripts.index")
+        index.index_markdown = MagicMock()
+        with patch.dict(sys.modules, {"backend.rag": rag, "scripts.index": index}), \
+                patch("backend.db.db_connection", side_effect=lambda: nullcontext(MagicMock())), \
+                patch.object(validation_rules, "list_validation_rules", return_value=[]), \
+                patch.object(agent, "business_db_connection", return_value=nullcontext(MagicMock())), \
+                patch.object(agent, "inspect_schema", return_value=SCHEMA), \
+                patch.object(agent, "run_quality_checks", side_effect=[CHECKS, {"results": [{"status": "error"}]}]), \
+                patch.object(adapters, "required_setting", return_value="model"), \
+                patch.object(adapters, "Client") as client:
+            client.return_value.chat.side_effect = [
+                response(plan("check", rules=["DQ-C02"])), httpx.ReadTimeout("private"),
+                response(plan("propose_rule", ["customers"], proposal=PROPOSAL)),
+                httpx.ConnectError("private"),
+            ]
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
+            app.session_state["business_db_config"] = {"dbname": "demo"}
+            app.chat_input[0].set_value("Doublons ?").run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("run_quality_checks(DQ-C02)" in m.value for m in app.markdown))
+            app.chat_input[0].set_value("Ajoute la règle pays").run()
+            self.assertFalse(app.exception)
+            self.assertNotIn("pending_rule", app.session_state)
+            self.assertNotIn("approve_rule", [b.key for b in app.button])
+            app.chat_input[0].set_value("Réessaie").run()
+            self.assertFalse(app.exception)
+            self.assertIn("Ollama indisponible", app.error[0].value)
+            self.assertNotIn("private", app.error[0].value)
+
     def start_app(self, proposal):
         from streamlit.testing.v1 import AppTest
 
@@ -234,6 +333,26 @@ class ApprovalInterfaceTests(unittest.TestCase):
         self.assertEqual(key, "h:5433/demo")
         self.assertIn("USR-001", app.session_state["messages"][-1]["content"])
         self.assertNotIn("pending_rule", app.session_state)
+
+    def test_changed_connection_cannot_approve_old_preview(self):
+        app = self.start_app(self.proposal())
+        app.session_state["business_db_config"]["dbname"] = "other"
+        app.button(key="approve_rule").click().run()
+        self.assertFalse(app.exception)
+        self.assertNotIn("pending_rule", app.session_state)
+        self.save.assert_not_called()
+
+    def test_reconnect_discards_preview(self):
+        app = self.start_app(self.proposal())
+        app.text_input(key="business_database_name").set_value("other")
+        app.text_input(key="business_user").set_value("u")
+        with patch("backend.business_db.business_db_connection") as connect:
+            connect.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value.fetchone.return_value = ("other", "u")
+            app.button[0].click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["business_db_config"]["dbname"], "other")
+        self.assertNotIn("pending_rule", app.session_state)
+        self.save.assert_not_called()
 
     def test_refusal_and_new_question_save_nothing(self):
         app = self.start_app(self.proposal())

@@ -58,6 +58,8 @@ def display_database_settings():
             submitted = st.form_submit_button("Enregistrer et tester")
 
         if submitted:
+            # Une reconnexion, même refusée, annule le consentement en attente.
+            st.session_state.pop("pending_rule", None)
             settings = {
                 "host": host.strip(),
                 "port": int(port),
@@ -114,9 +116,16 @@ def display_saved_rules(saved_rules):
 
 def display_pending_rule():
     """Preview of a proposed rule; only these buttons can save it."""
-    proposal = st.session_state.get("pending_rule")
-    if not proposal:
+    pending = st.session_state.get("pending_rule")
+    if not pending:
         return
+    settings = st.session_state.get("business_db_config") or {}
+    if (not settings.get("dbname") or pending.get("database") != rules_store.business_database_key(settings)
+            or pending.get("user") != settings.get("user")):
+        st.session_state.pop("pending_rule", None)
+        st.warning("Connexion modifiée. Demande un nouvel aperçu de la règle.")
+        return
+    proposal = pending["proposal"]
     with st.container(border=True):
         st.markdown("**Règle proposée — approbation requise**")
         st.markdown(rules_store.describe(proposal))
@@ -126,12 +135,11 @@ def display_pending_rule():
         approved = approve_column.button("Approuver et enregistrer", key="approve_rule", type="primary")
         rejected = reject_column.button("Refuser", key="reject_rule")
     if approved:
-        settings = st.session_state.get("business_db_config") or {}
         try:
             with db_connection() as connection:
                 rule_id = rules_store.save_validation_rule(
                     connection, proposal, rules_store.approve(proposal),
-                    rules_store.business_database_key(settings),
+                    pending["database"],
                 )
             message = f"Règle **{rule_id}** approuvée et enregistrée : {rules_store.describe(proposal)}"
         except (psycopg.Error, OSError, KeyError, rules_store.ApprovalError):
@@ -223,17 +231,22 @@ if submission is not None:
                         with db_connection() as vector_connection:
                             passages = retrieve_passages(vector_connection, prompt)
 
+                        settings = st.session_state.get("business_db_config")
                         reply = run_agent(
                             connection=None,
                             question=prompt,
                             passages=passages,
                             history=history,
-                            business_settings=st.session_state.get("business_db_config"),
+                            business_settings=settings,
                             provider=provider,
                             saved_rules=saved_rules,
                             reference_time=reference_time,
                             on_rule_proposal=lambda proposal: st.session_state.update(
-                                pending_rule=proposal),
+                                pending_rule={
+                                    "proposal": proposal,
+                                    "database": rules_store.business_database_key(settings),
+                                    "user": settings.get("user"),
+                                }),
                         )
 
                     st.markdown(reply)
