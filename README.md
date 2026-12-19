@@ -6,9 +6,9 @@ Data Quality Investigator is a local Streamlit application that helps users
 investigate data quality in a PostgreSQL database. It supports Qwen through Ollama, GPT-6 Luna through OpenAI, and Claude Sonnet 5.5,
 Kimi K3.1 Pro and Gemini 4 Hydrogen through Snowflake. It retrieves business rules and data definitions from uploaded Markdown documents.
 
-Currently implemented: database schema inspection, table profiling and document retrieval.
-Planned tools: quality checks, snapshot comparison, and
-saving validation rules.
+Currently implemented: database schema inspection, table profiling, 23 predefined
+business-rule checks, user-approved validation rules and document retrieval.
+Planned: on-demand documentation retrieval as an agent tool and snapshot comparison.
 
 RAG evaluation records retrieved passages, Recall@k, generated answers,
 token usage, and latency.
@@ -67,9 +67,12 @@ Create the demo database, then load its schema and sample data:
 
 ```bash
 psql -h 127.0.0.1 -p 5433 -U postgres -d postgres -c "CREATE DATABASE data_quality_demo;"
-psql -h 127.0.0.1 -p 5433 -U postgres -d data_quality_demo -1 -f data_quality_demo/01_schema.sql
-psql -h 127.0.0.1 -p 5433 -U postgres -d data_quality_demo -1 -f data_quality_demo/01_seed.sql
+psql -h 127.0.0.1 -p 5433 -U postgres -d data_quality_demo -v ON_ERROR_STOP=1 -f data_quality_demo/01_schema.sql
+psql -h 127.0.0.1 -p 5433 -U postgres -d data_quality_demo -v ON_ERROR_STOP=1 -f data_quality_demo/01_seed.sql
 ```
+
+Both scripts manage their own transaction (`BEGIN`/`COMMIT`), so do not add `-1`:
+it only produces "transaction already in progress" warnings.
 
 It's a fictive database to test the agent. The sample data contains intentional anomalies for testing the agent.
 
@@ -175,7 +178,7 @@ OPENAI_MODEL=gpt-6-luna
 ```
 
 The OpenAI SDK is included in `uv sync --locked`. Model access and API quota
-must be available for your key. OpenAI receives the conversation history,
+must be available for your key. OpenAI receives previous user questions,
 retrieved document passages and tool results. The chat history is shared when
 switching providers. Business connection credentials stay in Python.
 
@@ -229,7 +232,7 @@ is configured, supply an existing authorized warehouse through
 `SNOWFLAKE_SQL_WAREHOUSE`. SQL request errors include this configuration hint. PostgreSQL business settings
 are configured separately in Streamlit.
 
-Cloud choices send the chat history and retrieved passages to the selected
+Cloud choices send previous user questions and retrieved passages to the selected
 provider, including the current aggregate tool results for data questions. Business database credentials stay
 in the Python tool wrappers. Provider errors shown in the UI omit remote response
 bodies and tokens. API calls can incur charges when you run the application.
@@ -238,6 +241,57 @@ The model identifiers were checked against Snowflake documentation on
 9 December 2026. Kimi K3.1 Pro and Gemini 4 Hydrogen are listed in Public Preview.
 An isolated real Claude SQL AI_COMPLETE test succeeded on the developer account (reported separately from this offline review). The Claude Messages REST endpoint returned 403 on that account; this does not establish a restriction on other accounts. Kimi REST access and Gemini generation remain unverified. No new provider or database calls were made for this documentation review.
 [Model availability](https://docs.snowflake.com/en/user-guide/snowflake-cortex/aisql-regional-availability)
+
+### Business-rule checks
+
+`backend/tools/quality_checks.py` implements the executable rules of
+`data_quality_demo/01_doc_metier.md` (DQ-C01 to DQ-C06, DQ-PR01/02, DQ-O01 to
+DQ-O06, DQ-L01, DQ-M01, DQ-P01 to DQ-P03, DQ-R01 to DQ-R04) as fixed SQL
+queries on `commerce_demo`. Each result contains the rule id, severity, table,
+checked count, failure count, not-evaluable count (for example amounts in a
+non-EUR currency for DQ-P02), up to 10 failing keys with the observed value,
+and a status `pass`, `fail`, `not_evaluable` or `error`. PostgreSQL returns
+only these aggregates, never full tables. Limits: 10 s per rule, 3 s lock
+timeout, 30 s per question.
+
+The agent plan has a `check` action: `{"action":"check","schema":"commerce_demo",
+"tables":["customers"],"rules":["DQ-C01"]}`. Python rejects unknown rule ids
+before any SQL; without `rules`, it runs the rules of the targeted tables.
+An `audit` may add `"rules"` to combine profiling and checks. Results appear
+under **Contrôles métier vérifiés**, rendered by Python.
+
+Dates are compared with the audit reference instant (CAD-01): by default
+31 October 2026 23:59:59 UTC, adjustable in the sidebar (end of the chosen day).
+
+### Approved validation rules
+
+A model can only propose a rule (`propose_rule` action) from four templates:
+`allowed_values`, `not_blank`, `regex_format`, `unique_normalized`. Python checks
+the table and column against inspected metadata and previews the rule on the
+current data (read-only). Streamlit then shows the proposal with **Approuver et
+enregistrer** / **Refuser**. Only the approval button saves it, with an approval
+bound to the exact proposal; refusing, asking another question or changing the
+proposal saves nothing. Approved rules get an id `USR-001`… and are stored in
+`genai_project.validation_rules` (created automatically,
+`postgresql/validation_rules_schema.sql`), scoped to the business database
+(host, port, name; no credentials). They are listed in the sidebar and can be
+executed by `check` like the predefined rules. No model-written SQL is stored
+or executed.
+
+Cloud requests omit previous assistant answers because they may contain raw
+local evidence. They also omit stored rule descriptions, proposal parameters
+and custom rule sample values. Malformed email observations are redacted.
+Email addresses in questions, passages and built-in email checks are masked (`c***@example.com`) before being sent. The local Qwen model and the
+interface keep the full values. This does not anonymize arbitrary free text.
+Use only questions and documents permitted for the selected provider.
+
+A pending rule requires a successful preview and expires on reconnection.
+On first use, the application upgrades the generated rule ID expression in
+its own database. Existing identifiers are preserved, including legacy IDs
+affected by truncation. New IDs have at least three digits. Run the schema
+script as the table owner during a maintenance window for large tables.
+On PostgreSQL 12–16 the generated column is recreated in a transaction.
+Dependent views or foreign keys must be handled by the owner before upgrading.
 
 ### Run offline provider tests
 
@@ -258,6 +312,25 @@ sockets are blocked during these tests. These tests establish application parity
 they do not measure real model quality, latency or account availability.
 
 Offline validation on 9 December 2026: **18 tests passed**, including simulated Streamlit workflows for all five models. This is separate from the isolated real Claude test.
+
+Checks, approved rules and the approval interface have their own tests:
+
+```bash
+uv run python -B -m unittest discover -s tests -p "test_*.py" -v
+```
+
+Offline, 39 tests run and 7 PostgreSQL tests are skipped. To run those 7
+against a real server (they create and drop temporary databases), set
+`DQ_TEST_ADMIN_DSN` to an account allowed to create databases:
+
+```bash
+DQ_TEST_ADMIN_DSN="host=127.0.0.1 port=5433 user=postgres dbname=postgres" \
+  uv run python -B -m unittest discover -s tests -p "test_*.py"
+```
+
+They check that every rule finds exactly the anomalies injected by `01_seed.sql`,
+that the same seed without its anomaly block has zero violation, and that a rule
+is saved only after approval.
 
 ### Upload the business documentation
 

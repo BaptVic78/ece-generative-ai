@@ -1,4 +1,5 @@
 import sys
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 from time import perf_counter
 
@@ -16,6 +17,7 @@ from scripts.index import index_markdown
 from backend.rag import retrieve_passages
 from agents.agent import run_agent
 from agents.adapters import PROVIDERS, ProviderError
+from backend import validation_rules as rules_store
 
 
 def display_message(message):
@@ -56,6 +58,8 @@ def display_database_settings():
             submitted = st.form_submit_button("Enregistrer et tester")
 
         if submitted:
+            # Une reconnexion, même refusée, annule le consentement en attente.
+            st.session_state.pop("pending_rule", None)
             settings = {
                 "host": host.strip(),
                 "port": int(port),
@@ -88,6 +92,68 @@ def display_database_settings():
         st.caption(f"Connexion métier vérifiée : {identity[0]} · {identity[1]}")
 
 
+def load_saved_rules():
+    """Approved rules of the connected business database, from genai_project."""
+    settings = st.session_state.get("business_db_config") or {}
+    if not settings.get("dbname"):
+        return []
+    try:
+        with db_connection() as connection:
+            return rules_store.list_validation_rules(
+                connection, rules_store.business_database_key(settings))
+    except (psycopg.Error, OSError, KeyError):
+        st.sidebar.caption("Référentiel des règles validées indisponible.")
+        return []
+
+
+def display_saved_rules(saved_rules):
+    with st.sidebar.expander(f"Règles validées ({len(saved_rules)})"):
+        if not saved_rules:
+            st.caption("Aucune règle approuvée pour cette base.")
+        for record in saved_rules:
+            st.markdown(f"**{record['rule_id']}** — {rules_store.describe(record)}")
+
+
+def display_pending_rule():
+    """Preview of a proposed rule; only these buttons can save it."""
+    pending = st.session_state.get("pending_rule")
+    if not pending:
+        return
+    settings = st.session_state.get("business_db_config") or {}
+    if (not settings.get("dbname") or pending.get("database") != rules_store.business_database_key(settings)
+            or pending.get("user") != settings.get("user")):
+        st.session_state.pop("pending_rule", None)
+        st.warning("Connexion modifiée. Demande un nouvel aperçu de la règle.")
+        return
+    proposal = pending["proposal"]
+    with st.container(border=True):
+        st.markdown("**Règle proposée — approbation requise**")
+        st.markdown(rules_store.describe(proposal))
+        st.caption("La base métier reste en lecture seule ; la règle est enregistrée "
+                   "dans le référentiel de l’application.")
+        approve_column, reject_column = st.columns(2)
+        approved = approve_column.button("Approuver et enregistrer", key="approve_rule", type="primary")
+        rejected = reject_column.button("Refuser", key="reject_rule")
+    if approved:
+        try:
+            with db_connection() as connection:
+                rule_id = rules_store.save_validation_rule(
+                    connection, proposal, rules_store.approve(proposal),
+                    pending["database"],
+                )
+            message = f"Règle **{rule_id}** approuvée et enregistrée : {rules_store.describe(proposal)}"
+        except (psycopg.Error, OSError, KeyError, rules_store.ApprovalError):
+            message = "L’enregistrement de la règle a échoué. Rien n’a été enregistré."
+        st.session_state.pop("pending_rule", None)
+        st.session_state.messages.append({"role": "assistant", "content": message})
+        st.rerun()
+    if rejected:
+        st.session_state.pop("pending_rule", None)
+        st.session_state.messages.append(
+            {"role": "assistant", "content": "Règle proposée refusée : rien n’a été enregistré."})
+        st.rerun()
+
+
 st.title("Data quality assistant")
 
 provider = st.sidebar.selectbox(
@@ -95,8 +161,15 @@ provider = st.sidebar.selectbox(
     list(PROVIDERS),
     format_func=PROVIDERS.get,
 )
+reference_day = st.sidebar.date_input(
+    "Date de référence de l’audit (UTC)", value=date(2026, 10, 31),
+    help="Les contrôles comparent les dates à la fin de cette journée (23:59:59 UTC).",
+)
+reference_time = datetime.combine(reference_day, time(23, 59, 59), tzinfo=timezone.utc)
 
 display_database_settings()
+saved_rules = load_saved_rules()
+display_saved_rules(saved_rules)
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -116,6 +189,8 @@ if submission is not None:
     files = submission.files
 
     if prompt or files:
+        # Une nouvelle question retire une proposition non approuvée.
+        st.session_state.pop("pending_rule", None)
         # Les noms de pièces jointes sont destinés à l'interface, pas à l'API.
         history = [
             {"role": message["role"], "content": message["content"]}
@@ -156,13 +231,22 @@ if submission is not None:
                         with db_connection() as vector_connection:
                             passages = retrieve_passages(vector_connection, prompt)
 
+                        settings = st.session_state.get("business_db_config")
                         reply = run_agent(
                             connection=None,
                             question=prompt,
                             passages=passages,
                             history=history,
-                            business_settings=st.session_state.get("business_db_config"),
-                            provider=provider
+                            business_settings=settings,
+                            provider=provider,
+                            saved_rules=saved_rules,
+                            reference_time=reference_time,
+                            on_rule_proposal=lambda proposal: st.session_state.update(
+                                pending_rule={
+                                    "proposal": proposal,
+                                    "database": rules_store.business_database_key(settings),
+                                    "user": settings.get("user"),
+                                }),
                         )
 
                     st.markdown(reply)
@@ -199,3 +283,5 @@ if submission is not None:
             st.session_state.messages.append(
                 {"role": "assistant", "content": reply}
             )
+
+display_pending_rule()
