@@ -94,7 +94,7 @@ class OllamaAdapter:
         try:
             response = self.client.chat(
                 model=self.model, messages=messages, think=False,
-                options={"temperature": 0, "num_predict": 2048, "num_ctx": 8192},
+                options={"temperature": 0, "num_predict": 512 if getattr(self, "measure", False) else 2048, "num_ctx": 8192},
             )
         except (httpx.TransportError, ConnectionError):
             raise ProviderError("Ollama indisponible ou délai dépassé. Réessaie avec une demande plus courte.") from None

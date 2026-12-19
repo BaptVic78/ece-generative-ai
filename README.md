@@ -3,10 +3,10 @@
 ## Reproduce the evaluation
 
 Run `python eval.py` from the repository root with Python 3.12. This rebuilds the
-four-level table from the published JSONL files using only the standard library.
-See [protocol and scoring limits](evaluation/PROTOCOL.md). The live benchmark
-uses Claude via Snowflake Cortex. Other generation providers are not covered by
-these published measurements.
+four-level tables for Claude Sonnet 5.5 (Snowflake Cortex) and Qwen 3.5 4B
+(local Ollama) from separate JSONL files using only the standard library.
+See [protocol and scoring limits](evaluation/PROTOCOL.md). For a single model,
+use `python eval.py --out evaluation/published` or `python eval.py --out evaluation/qwen`.
 
 ### Live run on a disposable local PostgreSQL instance
 
@@ -32,7 +32,17 @@ python eval.py --live --workers 4 --out runs/full
 python eval.py --out runs/full
 ```
 
-Use a new output directory each time. Live calls incur charges and transmit
+For the local run use the same database and index. Set EVAL_PROVIDER=Ollama,
+LLM_MODEL=qwen3.5:4b and OLLAMA_URL=http://127.0.0.1:11434 in the private
+.env instead of configuring Snowflake. Run these commands in the same environment.
+
+~~~bash
+ollama pull qwen3.5:4b
+python eval.py --live --workers 1 --out runs/local
+python eval.py --out runs/local
+~~~
+
+Use a new output directory each time. Cloud calls incur charges and transmit
 fictional questions, excerpts and filtered evidence. The smoke run covers eight
 requests and cannot measure pass^3. The full run covers 200 requests, some
 requiring several model calls. The script checks the supplied dataset and

@@ -252,7 +252,7 @@ if submission is not None:
                             business_settings=settings,
                             provider=provider,
                             level=level,
-                            measure=True,
+                            measure=provider == "Claude",
                             saved_rules=saved_rules,
                             reference_time=reference_time,
                             on_rule_proposal=lambda proposal: st.session_state.update(

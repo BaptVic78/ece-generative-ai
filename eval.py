@@ -16,17 +16,51 @@ def jobs(cases):
                 yield case, level, attempt
 
 
+PUBLISHED = {
+    Path("evaluation/published"): ("Claude", "claude-sonnet-5-5"),
+    Path("evaluation/qwen"): ("Ollama", "qwen3.5:4b"),
+}
+
+
+def replay(cases, root):
+    from scripts.metrics import key, report
+
+    rows = read(root / "raw.jsonl")
+    traces = read(root / "traces.jsonl")
+    expected = {(c["id"], level, n) for c, level, n in jobs(cases)}
+    actual = {key(r) for r in rows}
+    if not actual <= expected or (root in PUBLISHED and actual != expected):
+        raise ValueError(f"Unexpected or incomplete case matrix in {root}")
+    by_key = {key(t): t for t in traces}
+    for row in rows:
+        trace = by_key.get(key(row))
+        if trace is None or any(trace[k] != row[k] for k in ("tokens", "seconds")):
+            raise ValueError(f"Missing or inconsistent trace for {key(row)}")
+    providers = {row["provider"] for row in rows}
+    models = {s["args"]["model"] for t in traces for s in t["steps"] if s["step"] == "llm"}
+    if root in PUBLISHED:
+        provider, model = PUBLISHED[root]
+        if providers != {provider} or models != {model}:
+            raise ValueError(f"Inconsistent model or provider in {root}")
+    print(f"\n{', '.join(sorted(providers))} / {', '.join(sorted(models))}")
+    report(cases, rows, traces)
+    failures = [t for t in traces if any(s.get("error") for s in t["steps"])]
+    print(f"Requests with step errors (including handled errors): {len(failures)}/{len(rows)}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true")
-    parser.add_argument("--out", default="evaluation/published")
+    parser.add_argument("--out", type=Path, help="Single run directory. Required for --live.")
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=3)
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     cases = read("tests.jsonl")
     if args.smoke and not args.live:
         parser.error("--smoke requires --live and a new --out directory")
-    root = Path(args.out)
+    if args.live and not args.out:
+        parser.error("--live requires a new --out directory")
+    root = args.out
     if args.live:
         if root.exists():
             parser.error("Choose a new --out directory to preserve existing results")
@@ -43,14 +77,8 @@ def main():
                 for obj, stream in ((row, raw), (trace, traces)):
                     print(json.dumps(obj, ensure_ascii=False), file=stream, flush=True)
                 print(i, row["id"], row["level"], row["tokens"], row.get("error", "ok"), flush=True)
-    from scripts.metrics import report
-    rows = read(root / "raw.jsonl")
-    traces = read(root / "traces.jsonl")
-    expected = {(c["id"], level, n) for c, level, n in jobs(cases)}
-    actual = {(r["id"], r["level"], r["attempt"]) for r in rows}
-    if not actual <= expected or (root == Path("evaluation/published") and actual != expected):
-        raise ValueError("Unexpected or incomplete published case matrix")
-    report(cases, rows, traces)
+    for directory in ([root] if root else PUBLISHED):
+        replay(cases, directory)
 
 
 if __name__ == "__main__":

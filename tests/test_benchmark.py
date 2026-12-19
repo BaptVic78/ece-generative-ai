@@ -3,7 +3,7 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-from eval import jobs, read
+from eval import PUBLISHED, jobs, read, replay
 from scripts.metrics import doc_metrics, matches, norm, summarize, task_success
 from agents.telemetry import recording, step, total_tokens
 
@@ -11,6 +11,25 @@ from agents.telemetry import recording, step, total_tokens
 class BenchmarkTests(unittest.TestCase):
     def setUp(self):
         self.cases = read("tests.jsonl")
+
+    def test_published_runs_match_design_and_provider(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        for root, (provider, model) in PUBLISHED.items():
+            with self.subTest(model=model), redirect_stdout(StringIO()) as output:
+                replay(self.cases, root)
+                self.assertIn(f"{provider} / {model}", output.getvalue())
+                self.assertNotIn("Partial run", output.getvalue())
+
+    def test_ollama_generation_budget(self):
+        from unittest.mock import patch
+        from agents.adapters import OllamaAdapter
+        with patch("agents.adapters.Client") as client:
+            adapter = OllamaAdapter("qwen3.5:4b")
+            for measure, budget in ((True, 512), (False, 2048)):
+                adapter.measure = measure
+                adapter.generate([])
+                self.assertEqual(client.return_value.chat.call_args.kwargs["options"]["num_predict"], budget)
 
     def test_design_and_document_evidence(self):
         self.assertEqual(len({c["id"] for c in self.cases}), 40)

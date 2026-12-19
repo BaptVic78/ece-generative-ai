@@ -456,7 +456,7 @@ def run_agent(connection, question, passages=None, history=None,
                # Une réponse locale peut contenir les preuves brutes et le texte des règles.
                and not (cloud and m["role"] == "assistant")]
     with open_adapter(provider) as adapter:
-        if measure and provider == "Claude":
+        if measure and provider in ("Claude", "Ollama"):
             adapter.measure = True
         if level in (0, 1):
             instruction = "Assistant qualité des données. Réponds en français en deux phrases maximum. "
